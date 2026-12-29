@@ -59,7 +59,8 @@ final class AudioCache: @unchecked Sendable {
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             defer { self.clearInFlight(k) }
-            guard let (data, response) = try? await URLSession.shared.data(from: url),
+            let link = await MediaLinks.shared.usable(url)
+            guard let (data, response) = try? await URLSession.shared.data(from: link),
                   let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                   !data.isEmpty else { return }
             try? data.write(to: path, options: .atomic)

@@ -564,9 +564,10 @@ struct VideoThumbnailView: View {
     @discardableResult
     static func warm(url: URL) async -> UIImage? {
         if let cached = await ImageCache.shared.get(url) { return cached }
+        let link = await MediaLinks.shared.usable(url)
         // copyCGImage is synchronous and blocks during remote video download; run detached.
         let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            let asset = AVAsset(url: url)
+            let asset = AVAsset(url: link)
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.maximumSize = CGSize(width: 480, height: 360)

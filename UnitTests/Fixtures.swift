@@ -24,7 +24,8 @@ enum Fixture {
         isDeleted: Bool = false,
         sendState: MessageSendState? = nil,
         clientId: UUID? = nil,
-        transcript: String? = nil
+        transcript: String? = nil,
+        mediaUrl: String? = nil
     ) -> Message {
         Message(
             id: id,
@@ -34,7 +35,7 @@ enum Fixture {
             senderAvatarUrl: nil,
             type: type,
             body: body,
-            mediaUrl: type == .text ? nil : "https://example.invalid/media.m4a",
+            mediaUrl: mediaUrl ?? (type == .text ? nil : "https://example.invalid/media.m4a"),
             durationSeconds: type == .voice ? 5 : nil,
             sentAt: epoch.addingTimeInterval(secondsAfterEpoch),
             isDeleted: isDeleted,

@@ -576,6 +576,10 @@ private struct SaveFeedback: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toast($viewModel.toast)
+            .onReceive(AudioPlayerService.shared.playbackFailed) { _ in
+                viewModel.toast = Toast(text: "Couldn't play this voice message. Check your connection and try again.",
+                                        systemImage: "exclamationmark.triangle.fill")
+            }
             .alert("Can't Save to Photos", isPresented: $viewModel.photosAccessDenied) {
                 Button("Open Settings") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
@@ -1416,7 +1420,7 @@ struct VoiceMessageBubble: View {
 
         guard let urlStr = message.mediaUrl, let remoteURL = URL(string: urlStr) else { return }
 
-        guard let (tmpURL, _) = try? await URLSession.shared.download(from: remoteURL) else { return }
+        guard let (tmpURL, _) = try? await URLSession.shared.download(from: await MediaLinks.shared.usable(remoteURL)) else { return }
         let m4aURL = tmpURL.deletingPathExtension().appendingPathExtension("m4a")
         try? FileManager.default.moveItem(at: tmpURL, to: m4aURL)
         defer { try? FileManager.default.removeItem(at: m4aURL) }

@@ -178,12 +178,15 @@ struct CachedRemoteImage<Content: View>: View {
         // Retry with backoff on transient failure — Azure Blob can take a moment to
         // become readable after the SAS is broadcast.
         let delaysMs: [UInt64] = [0, 500, 1500, 3500]
+        // A saved message's link may have expired (#300). When a fresh one arrives, the bubble's own
+        // `url` changes too and this task is replaced; it only finishes here if nothing re-renders.
+        let link = await MediaLinks.shared.usable(url)
         for delay in delaysMs {
             if delay > 0 {
                 try? await Task.sleep(for: .milliseconds(Int(delay)))
-                if Task.isCancelled { return }
             }
-            let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
+            if Task.isCancelled { return }
+            let request = URLRequest(url: link, cachePolicy: .returnCacheDataElseLoad)
             guard let (data, response) = try? await URLSession.shared.data(for: request),
                   let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 continue
@@ -197,6 +200,7 @@ struct CachedRemoteImage<Content: View>: View {
             phase = .success(Image(uiImage: uiImage))
             return
         }
+        if Task.isCancelled { return }   // replaced by a load with a fresh link
         phase = .failure
     }
 }

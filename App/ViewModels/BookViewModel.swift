@@ -315,6 +315,16 @@ final class BookViewModel: ObservableObject {
             messages = cached
         }
         engine.chatOpened(clubId: book.clubId)
+        MediaLinks.shared.openChat = MediaLinks.Chat(
+            bookId: book.id,
+            message: { [weak self] file in
+                self?.messages.first { $0.mediaUrl.map(MediaLink.file) == file }
+            },
+            adopt: { [weak self] page in
+                guard let self else { return }
+                self.messages = ChatCache.refresh(self.messages, from: page)
+                self.saveMessagesCache()
+            })
         isOffline = false
         isLoadingMessages = !hasCachedState
         reachedBeginning = false
@@ -799,8 +809,18 @@ final class BookViewModel: ObservableObject {
         guard var before = olderCursor ?? messages.last?.sentAt else { return }
 
         isLoadingOlderMessages = true
-        defer { isLoadingOlderMessages = false }
+        var fetched: [Message] = []
+        defer {
+            // Every page fetched is kept, including the ones that only repeat messages already held:
+            // those copies carry fresh media links, and the saved ones may have expired (#300).
+            if !fetched.isEmpty {
+                messages = ChatCache.merge(existing: messages, incoming: fetched, myUserId: TokenStore.shared.userId).messages
+                saveMessagesCache()
+            }
+            isLoadingOlderMessages = false
+        }
         do {
+            let held = Set(messages.map(\.id))
             // Pages this phone already holds (saved from earlier visits) add nothing; keep going
             // until one does, or the sentinel at the top would sit there with nothing new to show.
             for _ in 0..<25 {
@@ -812,14 +832,8 @@ final class BookViewModel: ObservableObject {
                 }
                 before = oldest.sentAt
                 olderCursor = before
-                // Merge into messages, dedup by id (server might overlap on the boundary).
-                var byId: [UUID: Message] = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
-                let fresh = older.filter { byId[$0.id] == nil }
-                guard !fresh.isEmpty else { continue }
-                for msg in fresh { byId[msg.id] = msg }
-                messages = ChatOrder.sorted(byId.values)
-                saveMessagesCache()
-                break
+                fetched += older
+                if older.contains(where: { !held.contains($0.id) }) { break }
             }
         } catch {
             // Silent — the sentinel will fire again on next scroll attempt.

@@ -62,6 +62,38 @@ class StubTests(unittest.TestCase):
     def sent(self):
         return self.request("GET", "/_stub/sent")[2]
 
+    # ---- history and media links (#300) -------------------------------------------------------
+
+    def _seed_history(self, count):
+        self.request("POST", "/_stub/messages", [
+            {"type": "Voice", "sent_at": f"2026-09-01T12:{i // 60:02d}:{i % 60:02d}.000Z"} for i in range(count)])
+
+    def _page(self, query=""):
+        return self.request("GET", f"/books/66666666-6666-6666-6666-666666666666/messages?limit=50{query}")[2]
+
+    def test_history_comes_newest_first_a_page_at_a_time(self):
+        self._seed_history(60)
+        newest = self._page()
+        self.assertEqual((len(newest), newest[0]["sent_at"]), (50, "2026-09-01T12:00:59.000Z"))
+        older = self._page(f"&before={newest[-1]['sent_at']}")
+        self.assertEqual((len(older), older[0]["sent_at"]), (10, "2026-09-01T12:00:09.000Z"))
+        self.assertEqual(self._page(f"&before={older[-1]['sent_at']}"), [])
+
+    def test_an_expired_media_link_is_refused_and_a_fresh_one_works(self):
+        def status(url):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn.request("GET", url[url.index("/_stub/"):])
+            response = conn.getresponse()
+            response.read()
+            conn.close()
+            return response.status
+        self._seed_history(1)
+        self.request("POST", "/_stub/link-lifetime", {"seconds": 0})
+        self.assertEqual(status(self._page()[0]["media_url"]), 403)
+        self.request("POST", "/_stub/link-lifetime", {"seconds": 3600})
+        self.assertEqual(status(self._page()[0]["media_url"]), 200)
+        self.assertEqual([m["status"] for m in self.request("GET", "/_stub/media-requests")[2]], [403, 200])
+
     # ---- the wire shape ----------------------------------------------------------------------
 
     def test_every_message_has_exactly_the_servers_fields(self):
@@ -261,6 +293,10 @@ class StubTests(unittest.TestCase):
         self.assertEqual(status, 200)
         return body
 
+    def seeded_ids(self):
+        """The seeded messages' ids in seeding order (a seeded id ends in its index)."""
+        return sorted(m["id"] for m in self.request("GET", f"{self.BOOK}/messages")[2])
+
     def test_the_unread_list_has_the_servers_shape(self):
         with open(os.path.join(ROOT, "Tests", "contract", "book_unread_rest.json")) as f:
             fixture = json.load(f)
@@ -271,7 +307,7 @@ class StubTests(unittest.TestCase):
 
     def test_everything_is_unread_until_the_marker_passes_it_newest_first(self):
         self.request("POST", "/_stub/messages", ["a", "b", "c"])
-        ids = [m["id"] for m in self.request("GET", f"{self.BOOK}/messages")[2]]
+        ids = self.seeded_ids()
         self.assertEqual([m["id"] for m in self.unread()["messages"]], list(reversed(ids)))
 
         self.request("POST", f"{self.BOOK}/read", ids[1])
@@ -281,7 +317,7 @@ class StubTests(unittest.TestCase):
 
     def test_voice_stays_unread_until_heard(self):
         self.request("POST", "/_stub/messages", [{"type": "Voice"}, {"type": "Voice"}, "after"])
-        ids = [m["id"] for m in self.request("GET", f"{self.BOOK}/messages")[2]]
+        ids = self.seeded_ids()
         self.request("POST", f"{self.BOOK}/read", ids[2])
         self.assertEqual({m["id"] for m in self.unread()["messages"]}, {ids[0], ids[1]})
 
@@ -293,7 +329,7 @@ class StubTests(unittest.TestCase):
     def test_a_late_arrival_after_the_marker_is_unread(self):
         self.request("POST", "/_stub/messages", [{"body": "a", "sent_at": "2026-09-01T12:00:00.000Z"},
                                                  {"body": "b", "sent_at": "2026-09-01T12:00:10.000Z"}])
-        ids = [m["id"] for m in self.request("GET", f"{self.BOOK}/messages")[2]]
+        ids = self.seeded_ids()
         self.request("POST", f"{self.BOOK}/read", ids[1])
         self.request("POST", "/_stub/messages", [{"body": "a", "sent_at": "2026-09-01T12:00:00.000Z"},
                                                  {"body": "b", "sent_at": "2026-09-01T12:00:10.000Z"},
@@ -301,11 +337,11 @@ class StubTests(unittest.TestCase):
                                                   "received_at": "2026-09-01T13:00:00.000Z"}])
         unread = self.unread()["messages"]
         self.assertEqual([(m["id"], m["sent_at"]) for m in unread],
-                         [(self.request("GET", f"{self.BOOK}/messages")[2][2]["id"], "2026-09-01T12:00:05.000Z")])
+                         [(self.seeded_ids()[2], "2026-09-01T12:00:05.000Z")])
 
     def test_a_reset_forgets_read_state(self):
         self.request("POST", "/_stub/messages", ["a"])
-        ids = [m["id"] for m in self.request("GET", f"{self.BOOK}/messages")[2]]
+        ids = self.seeded_ids()
         self.request("POST", f"{self.BOOK}/read", ids[0])
         self.request("POST", "/_stub/reset")
         self.request("POST", "/_stub/messages", ["a"])

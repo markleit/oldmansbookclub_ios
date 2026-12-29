@@ -41,6 +41,14 @@ enum ChatCache {
         return (sorted, reconciled)
     }
 
+    /// #300 — replace the messages held with the server's copies from `page` (their media links are
+    /// fresh, and edits and deletions come along). Adds nothing: a page from the middle of the
+    /// history would leave a gap before the messages after it.
+    static func refresh(_ messages: [Message], from page: [Message]) -> [Message] {
+        let fresh = Dictionary(page.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        return messages.map { fresh[$0.id] ?? $0 }
+    }
+
     /// Keep an existing saved chat in step with a send confirmed while that chat isn't open (A2).
     /// With no saved chat (never opened on this phone, or iOS purged its caches) nothing is written:
     /// a "saved chat" of just this one message would be what the next open starts from (#275).
