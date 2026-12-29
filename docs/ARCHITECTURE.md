@@ -321,7 +321,8 @@ blob). A video goes straight to blob storage on a reservation's create-only uplo
 and the server creates its message when storage reports the file landed (see Real-time Chat).
 Older clients get a 60-minute write link from `/media/upload-url` and post the blob URL.
 
-Read access for `club-media` uses time-limited user delegation SAS URLs (7 day read).
+Read access for `club-media` uses time-limited user delegation SAS URLs. They are signed with a shared
+7-day key that is renewed daily, so a link lasts between about 6 and 7 days whenever it is handed out (#300).
 
 **Event Grid subscription (production, one-time setup).** The "file landed" report comes from an
 Event Grid system topic on `oldmansbookclubstore` (East US — the topic must be in the storage
