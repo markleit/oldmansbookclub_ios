@@ -31,6 +31,7 @@ struct AdminView: View {
     }
 
     var body: some View {
+        let _ = Redraws.note("AdminView")
         NavigationStack {
             // Watchdog crashes #175–#177 were UIKit layout loops (safe-area insets ↔ large-title
             // navigation bar ↔ scroll view) while the app was backgrounding. This screen was the

@@ -24,6 +24,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         DiagnosticsReporter.shared.start()
         // Screen/lifecycle trail attached to the crashed process's next MetricKit report.
         Breadcrumbs.start()
+        // #299/#301 — notices a frozen main thread and records what was on screen and redrawing.
+        FreezeWatch.shared.start()
+        #if DEBUG
+        // Lets a UI test freeze the real app (#299): `-uiTestFreezeOn Profile` stops the main thread
+        // for good, a few seconds after that screen opens.
+        if let screen = UserDefaults.standard.string(forKey: "uiTestFreezeOn") {
+            Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { timer in
+                guard Breadcrumbs.screen == screen else { return }
+                timer.invalidate()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { while true { Thread.sleep(forTimeInterval: 0.01) } }
+            }
+        }
+        #endif
         // #273 — on a Mac, keep Metal's shader-cache locks from getting the app killed when hidden.
         MacSuspensionGuard.start()
         // #203 — send-path trail (also attached to in-app Feedback).

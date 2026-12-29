@@ -9,6 +9,7 @@ final class BreadcrumbsTests: XCTestCase {
     private var saved: Any?
 
     override func setUp() {
+        for event in ["chat close", "tab Library"] { Breadcrumbs.record(event) }   // where a launch starts
         saved = UserDefaults.standard.object(forKey: key)
         UserDefaults.standard.removeObject(forKey: key)
     }
@@ -38,6 +39,25 @@ final class BreadcrumbsTests: XCTestCase {
         XCTAssertTrue(trail.hasSuffix("e39"))
         XCTAssertFalse(trail.contains("e20 "), "old events should have been dropped: \(trail)")
         XCTAssertLessThanOrEqual(trail.components(separatedBy: " → ").count, 15)
+    }
+
+    /// #301's trail was fifteen comings and goings, and never said which screen it froze on.
+    func testReopeningTheAppManyTimesDoesNotPushOutTheScreens() throws {
+        Breadcrumbs.record("tab Library")
+        Breadcrumbs.record("chat open")
+        for _ in 0..<10 { for e in ["resign active", "background", "foreground", "active"] { Breadcrumbs.record(e) } }
+        let trail = try XCTUnwrap(Breadcrumbs.trail(forPid: myPid))
+        XCTAssertTrue(trail.contains("chat open"), trail)
+        XCTAssertTrue(trail.hasSuffix("active"), trail)
+        XCTAssertLessThanOrEqual(trail.components(separatedBy: " → ").count, 15)
+    }
+
+    func testTheScreenIsTheChatOnlyWhileItsTabIsInFront() {
+        for (event, screen) in [("tab Library", "Library"), ("chat open", "chat"), ("tab Profile", "Profile"),
+                                ("tab Library", "chat"), ("background", "chat"), ("chat close", "Library")] {
+            Breadcrumbs.record(event)
+            XCTAssertEqual(Breadcrumbs.screen, screen, "after \(event)")
+        }
     }
 
     func testOldestProcessesAreEvicted() throws {

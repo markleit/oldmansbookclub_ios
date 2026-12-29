@@ -16,6 +16,7 @@ struct ProfileView: View {
     @State private var showAlert = false
 
     var body: some View {
+        let _ = Redraws.note("ProfileView")
         NavigationStack(path: $path) {
             Form {
                 Section {
