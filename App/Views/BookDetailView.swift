@@ -1196,6 +1196,63 @@ struct EditMessageSheet: View {
     }
 }
 
+/// The position bar and time of a voice message. The only part of a bubble that watches the clock, so
+/// the only part drawn again as it ticks (#9).
+struct VoiceScrubber: View {
+    @ObservedObject var clock: PlaybackClock
+    let isPlaying: Bool
+    let savedFraction: Double
+    let totalSeconds: Int
+    let trackColor: Color
+    let barColor: Color
+    let thumbColor: Color
+    let onScrub: (Double) -> Void
+    @GestureState private var isScrubbing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                let frac = isPlaying ? clock.progress : savedFraction
+                let thumb: CGFloat = isScrubbing ? 20 : 14
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(trackColor)
+                        .frame(height: 6)
+                    Capsule()
+                        .fill(barColor)
+                        .frame(width: geo.size.width * frac, height: 6)
+                    // Draggable position indicator — shows the live position while
+                    // playing and the persisted resume point on idle bubbles.
+                    Circle()
+                        .fill(thumbColor)
+                        .frame(width: thumb, height: thumb)
+                        .overlay(Circle().stroke(Color.black.opacity(0.12), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+                        .offset(x: min(max(geo.size.width * frac - thumb / 2, 0), geo.size.width - thumb))
+                        .animation(.easeOut(duration: 0.12), value: isScrubbing)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($isScrubbing) { _, state, _ in state = true }
+                        .onChanged { value in onScrub(max(0, min(1, value.location.x / geo.size.width))) }
+                )
+            }
+            .frame(height: 28)
+
+            Text(Self.format(isPlaying ? clock.currentSeconds : totalSeconds))
+                .font(.caption2)
+                .monospacedDigit()
+                .accessibilityIdentifier(isPlaying ? "voiceElapsed" : "voiceLength")
+        }
+    }
+
+    static func format(_ seconds: Int) -> String {
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
 struct VoiceMessageBubble: View {
     let message: Message
     let isMe: Bool
@@ -1205,7 +1262,6 @@ struct VoiceMessageBubble: View {
     @ObservedObject private var audio = AudioPlayerService.shared
     @ObservedObject private var store = PlaybackProgressStore.shared
     @ObservedObject private var heard = HeardStore.shared
-    @GestureState private var isScrubbing = false
     @State private var showSpeedSlider = false
     @State private var showTranscription = false
     @State private var transcription: String?
@@ -1239,9 +1295,8 @@ struct VoiceMessageBubble: View {
         // chip, light on the dark-mode chip, instead of a dark-grey icon vanishing into it.
         return isMe ? myBlue : .primary
     }
-    // Live position while playing; otherwise the persisted resume position.
-    private var displayFraction: Double {
-        if isPlaying { return audio.progress }
+    // Where an idle message will resume from.
+    private var savedFraction: Double {
         guard totalSeconds > 0 else { return 0 }
         let position = store.position(for: message.id)
         // A finished message whose stored position is within a second of the end is at the end:
@@ -1326,47 +1381,20 @@ struct VoiceMessageBubble: View {
                 .accessibilityIdentifier("voicePlayButton")
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                GeometryReader { geo in
-                    let frac = displayFraction
-                    let thumb: CGFloat = isScrubbing ? 20 : 14
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(isPlaying ? Color.white.opacity(0.3) : (isMe ? Color.white.opacity(0.35) : Color(.systemGray3)))
-                            .frame(height: 6)
-                        Capsule()
-                            .fill(barColor)
-                            .frame(width: geo.size.width * frac, height: 6)
-                        // Draggable position indicator — shows the live position while
-                        // playing and the persisted resume point on idle bubbles.
-                        Circle()
-                            .fill(isFullyPlayed ? .green : barColor)   // green once fully listened to
-                            .frame(width: thumb, height: thumb)
-                            .overlay(Circle().stroke(Color.black.opacity(0.12), lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
-                            .offset(x: min(max(geo.size.width * frac - thumb / 2, 0), geo.size.width - thumb))
-                            .animation(.easeOut(duration: 0.12), value: isScrubbing)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .updating($isScrubbing) { _, state, _ in state = true }
-                            .onChanged { value in
-                                let f = max(0, min(1, value.location.x / geo.size.width))
-                                if isPlaying {
-                                    audio.seek(to: f)            // live scrub
-                                } else {
-                                    store.setPosition(id: message.id, fraction: f, duration: totalSeconds)
-                                }
-                            }
-                    )
+            VoiceScrubber(
+                clock: isPlaying ? audio.clock : .stopped,
+                isPlaying: isPlaying,
+                savedFraction: savedFraction,
+                totalSeconds: totalSeconds,
+                trackColor: isPlaying ? Color.white.opacity(0.3) : (isMe ? Color.white.opacity(0.35) : Color(.systemGray3)),
+                barColor: barColor,
+                thumbColor: isFullyPlayed ? .green : barColor   // green once fully listened to
+            ) { fraction in
+                if isPlaying {
+                    audio.seek(to: fraction)            // live scrub
+                } else {
+                    store.setPosition(id: message.id, fraction: fraction, duration: totalSeconds)
                 }
-                .frame(height: 28)
-
-                Text(formatDuration(isPlaying ? audio.currentSeconds : totalSeconds))
-                    .font(.caption2)
-                    .monospacedDigit()
             }
 
             if isPlaying {
@@ -1427,10 +1455,6 @@ struct VoiceMessageBubble: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-    }
-
-    private func formatDuration(_ seconds: Int) -> String {
-        String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
     private func transcribe() async {

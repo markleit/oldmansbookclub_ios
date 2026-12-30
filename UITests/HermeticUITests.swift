@@ -786,6 +786,34 @@ final class HermeticMediaUITests: HermeticTestCase {
         XCTAssertLessThan(asked, 20, "it kept asking for fresh links")
     }
 
+    // #9 — only the playing message follows the clock: its time still moves, can be dragged and stops.
+    func test9ThePlayingVoiceMessageShowsItsTimeMovingAndCanBeScrubbed() throws {
+        try setMessages([["type": "Voice"], ["type": "Voice"], ["type": "Voice"]])   // 30 s each
+        launch()
+        openCurrentBook()
+        let play = app.buttons.matching(identifier: "voicePlayButton")
+        XCTAssertTrue(play.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(play.count, 3)
+        let elapsed = app.staticTexts["voiceElapsed"], lengths = app.staticTexts.matching(identifier: "voiceLength")
+        XCTAssertFalse(elapsed.exists)
+
+        play.element(boundBy: 1).tap()
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 5), "nothing shows it's playing")
+        let moving = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label >= '0:02' AND label < '0:20'"), object: elapsed)
+        XCTAssertEqual(XCTWaiter().wait(for: [moving], timeout: 12), .completed, "the time isn't moving: \(elapsed.label)")
+        XCTAssertEqual(lengths.allElementsBoundByIndex.map(\.label), ["0:30", "0:30"], "the others keep showing their length")
+
+        // Drag along the bar, which is just above the time.
+        let from = elapsed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: -18))
+        from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: 70, dy: 0)))
+        let jumped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label >= '0:10'"), object: elapsed)
+        XCTAssertEqual(XCTWaiter().wait(for: [jumped], timeout: 5), .completed, "dragging didn't move it: \(elapsed.label)")
+
+        play.element(boundBy: 1).tap()   // pause
+        XCTAssertTrue(waitForDisappearance(elapsed), "it didn't stop")
+        XCTAssertEqual(lengths.count, 3)
+    }
+
     /// The bug (#191): once zoomed, the photo couldn't be dragged, so its sides were unreachable.
     /// The viewer reports the visible horizontal slice of the photo ("visible=0.00-1.00" is the
     /// whole width), so this proves a zoomed photo pans all the way to each edge.
