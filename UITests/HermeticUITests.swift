@@ -384,6 +384,31 @@ final class HermeticChatUITests: HermeticTestCase {
         XCTAssertTrue(waitForDisappearance(app.buttons["🍕"]), "the picker never dismissed")
     }
 
+    // #264 — "I mean guy!": on from the hold menu, off the same way, sent as its words.
+    func test264TheIMeanGuyStickerGoesOnAMessageAndComesOffAgain() throws {
+        launch()
+        openCurrentBook()
+        let message = app.staticTexts["First seeded message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        let onMessage = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'I mean guy!' AND identifier != 'quickReaction.sticker'")).firstMatch
+        XCTAssertFalse(onMessage.exists)
+
+        func tapSticker() {
+            message.press(forDuration: 0.6)
+            let sticker = app.buttons["quickReaction.sticker"]
+            XCTAssertTrue(sticker.waitForExistence(timeout: 5), "the hold menu has no sticker")
+            XCTAssertTrue(sticker.isHittable)
+            sticker.tap()
+        }
+        tapSticker()
+        XCTAssertTrue(onMessage.waitForExistence(timeout: 5), "the sticker isn't on the message")
+        tapSticker()
+        XCTAssertTrue(waitForDisappearance(onMessage), "a second tap didn't take it off")
+
+        let sent = try requestedPaths().filter { $0.hasSuffix("/reactions") }.map { $0.prefix { $0 != " " } }
+        XCTAssertEqual(sent, ["POST", "DELETE"])
+    }
+
     func testSkinTonesArePressAndHoldAndRememberedPerEmoji() throws {
         launch()
         openCurrentBook()
