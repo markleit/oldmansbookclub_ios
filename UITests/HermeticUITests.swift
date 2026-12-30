@@ -316,6 +316,23 @@ final class HermeticChatUITests: HermeticTestCase {
         XCTAssertTrue(waitForDisappearance(pill, timeout: 5), "the pill stays once nothing unread is above")
     }
 
+    // The pill used to stop short of the message when tall ones (photos) sat just below it: the chat
+    // guesses the height of messages it hasn't drawn. The pill then went away with nothing to show.
+    func testTheUnreadPillLandsOnTheMessageAboveTallPhotos() throws {
+        func at(_ s: Int) -> String { String(format: "2026-09-01T12:%02d:%02d.000Z", s / 60, s % 60) }
+        let old: [[String: Any]] = [["type": "Voice", "sent_at": at(0)]] + (1..<5).map { ["type": "Photo", "sent_at": at($0)] }
+        try setMessages(old + (5..<75).map { ["body": "message \($0)", "sent_at": at($0 * 10)] })
+        launch()
+        openCurrentBook()
+        XCTAssertTrue(app.staticTexts["message 74"].waitForExistence(timeout: 10))
+        let pill = app.buttons["newMessageAboveChip"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        pill.tap()
+        let play = app.buttons.matching(identifier: "voicePlayButton").firstMatch
+        let onScreen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: play)
+        XCTAssertEqual(XCTWaiter().wait(for: [onScreen], timeout: 15), .completed, "it stopped short: \(play.exists ? "\(play.frame)" : "not drawn")")
+    }
+
     // #275 (O6) — voice is unread until heard, like the library number: skipped on one visit, it's
     // still pointed at on the next, after opening has marked everything else read.
     func testO6AVoiceMessageSkippedOnAnEarlierVisitStillGetsThePill() throws {

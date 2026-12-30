@@ -44,6 +44,9 @@ struct BookDetailView: View {
     // we've scrolled to it. Lets us jump straight to the tapped message (and warm
     // its audio) instead of parking on "newest cached" and showing the pill.
     @State private var targetMessageId: UUID? = nil
+    // The message being scrolled to, while land(on:) is at it, and where it is.
+    @State private var landingId: UUID? = nil
+    @State private var landing = Landing()
     var onDeleted: (() -> Void)?
     var onStatusChanged: ((BookStatus) -> Void)?
     var onUpdated: ((Book) -> Void)?
@@ -117,10 +120,9 @@ struct BookDetailView: View {
                             }
                             ForEach(viewModel.visibleMessages.reversed()) { message in
                                 MessageRow(message: message, viewModel: viewModel, onJumpToParent: { parentId in
-                                    withAnimation(.easeInOut(duration: 0.25)) {
-                                        proxy.scrollTo(parentId, anchor: .center)
-                                    }
+                                    Task { await land(on: parentId, anchor: .center, proxy: proxy) }
                                 })
+                                    .modifier(LandingProbe(landing: landingId == message.id ? landing : nil))
                                     .id(message.id)
                                     .onAppear { visibleMessageIds.insert(message.id) }
                                     .onDisappear { visibleMessageIds.remove(message.id) }
@@ -175,9 +177,7 @@ struct BookDetailView: View {
                             Button {
                                 Task {
                                     guard await viewModel.loadThrough(pill.target) else { return }
-                                    withAnimation(.easeOut(duration: 0.25)) {
-                                        proxy.scrollTo(pill.target, anchor: .top)
-                                    }
+                                    await land(on: pill.target, anchor: .top, proxy: proxy)
                                 }
                             } label: {
                                 HStack(spacing: 6) {
@@ -556,6 +556,22 @@ struct BookDetailView: View {
 
     // Scroll to a specific message (the one a notification was tapped for) and, if it's
     // a voice message, warm its audio into AudioCache so the first tap plays instantly.
+    /// Scrolls to a message that may be far away. One scroll isn't enough: the chat guesses the heights
+    /// of messages it hasn't drawn, so past a tall photo it stopped short, with the message just off
+    /// screen. Scrolls again until the message is really on screen, then leaves the chat alone.
+    private func land(on id: UUID, anchor: UnitPoint, proxy: ScrollViewProxy) async {
+        landing.top = nil
+        landingId = id
+        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(id, anchor: anchor) }
+        for delay in [350, 200, 300, 500, 800] {
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard landingId == id else { return }   // on the way to another one now
+            if landing.isOnScreen { break }
+            proxy.scrollTo(id, anchor: anchor)
+        }
+        landingId = nil
+    }
+
     private func focusMessage(_ id: UUID, proxy: ScrollViewProxy) {
         withAnimation(.easeOut(duration: 0.25)) {
             proxy.scrollTo(id, anchor: .bottom)
@@ -563,6 +579,37 @@ struct BookDetailView: View {
         guard let msg = viewModel.visibleMessages.first(where: { $0.id == id }),
               msg.type == .voice, let urlStr = msg.mediaUrl, let url = URL(string: urlStr) else { return }
         AudioCache.shared.prefetch(url)
+    }
+}
+
+/// Where the message being scrolled to is. Not observable: it moves on every frame of a scroll, and
+/// nothing is drawn from it.
+@MainActor
+final class Landing {
+    var top: CGFloat?   // from the top of the screen; nil until the message is drawn
+
+    /// Below the chat's title bar and above the message field.
+    var isOnScreen: Bool {
+        guard let top else { return false }
+        return top > 50 && top < UIScreen.main.bounds.height - 180
+    }
+}
+
+/// Reports where a message is, for the one being scrolled to only: nil measures nothing.
+private struct LandingProbe: ViewModifier {
+    let landing: Landing?
+
+    func body(content: Content) -> some View {
+        content.background {
+            if let landing {
+                GeometryReader { geo in
+                    let top = geo.frame(in: .global).minY
+                    Color.clear
+                        .onAppear { landing.top = top }
+                        .onChange(of: top) { landing.top = $0 }
+                }
+            }
+        }
     }
 }
 
