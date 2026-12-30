@@ -57,6 +57,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         ["Apns:PrivateKey"] = ApnsTestKey,
         ["Apple:BundleId"] = "com.markleit.oldmansbookclub",
         ["Demo:Passphrase"] = DemoPassphrase,
+        ["Demo:ClubName"] = DemoClubName,
         ["Seeding:Key"] = SeedingKey,
         ["GitHub:Token"] = "test-github-token",
         // Explicit rather than relying on the default: a developer's user-secrets sets this false
@@ -76,6 +77,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     public const string JwtAudience = "com.markleit.oldmansbookclub.tests";
     public const string SeedingKey = "test-seed-key";
     public const string DemoPassphrase = "test-demo-passphrase";
+    public const string DemoClubName = "Test Club";
 
     public FakeBlobService Blob { get; } = new();
     public RecordingHubContext Hub { get; } = new();
