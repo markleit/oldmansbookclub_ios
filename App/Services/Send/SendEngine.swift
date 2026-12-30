@@ -588,7 +588,7 @@ final class SendEngine: ObservableObject {
         }
         let bytes = outbox.fileSize(sending)
         if bytes > SendItem.maxVideoBytes {
-            refuse(id, "Video is too large (max 100 MB).")
+            refuse(id, SendItem.videoTooLarge)
             return false
         }
         outbox.update(id) { $0.compressPending = nil }

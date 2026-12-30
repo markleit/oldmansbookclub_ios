@@ -214,7 +214,7 @@ public class ReservedVideoTests(TestAppFixture fixture) : IntegrationTestBase(fi
         var (_, book, sender) = await ArrangeAsync();
         var clientId = Guid.NewGuid();
         var reservation = await ReadAsync<VideoReservation>(await ReserveAsync(sender, book.Id, clientId));
-        Blob.NextBlobSize = 101L * 1024 * 1024;
+        Blob.NextBlobSize = 200L * 1024 * 1024 + 1;
         Blob.Land(reservation.MediaUrl!);
 
         await StorageReportsAsync(reservation.MediaUrl!);
@@ -223,7 +223,21 @@ public class ReservedVideoTests(TestAppFixture fixture) : IntegrationTestBase(fi
 
         var posted = await PostVideoAsync(sender, book.Id, clientId, reservation.MediaUrl!);
         Assert.Equal(HttpStatusCode.BadRequest, posted.StatusCode);
-        Assert.Contains("Video is too large (max 100 MB).", await posted.Content.ReadAsStringAsync());
+        Assert.Contains("Video is too large (max 200 MB).", await posted.Content.ReadAsStringAsync());
+    }
+
+    /// #265 — a full-length video: the app compresses it to just under the limit.
+    [Fact]
+    public async Task A_video_right_at_the_limit_is_sent()
+    {
+        var (_, book, sender) = await ArrangeAsync();
+        var reservation = await ReadAsync<VideoReservation>(await ReserveAsync(sender, book.Id, Guid.NewGuid()));
+        Blob.NextBlobSize = 200L * 1024 * 1024;
+        Blob.Land(reservation.MediaUrl!);
+
+        await StorageReportsAsync(reservation.MediaUrl!);
+
+        Assert.Single(await MessagesAsync());
     }
 
     [Fact]

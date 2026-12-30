@@ -83,7 +83,8 @@ enum SendDisplayState: Equatable {
 
 extension SendItem {
     /// The server's cap on a video (MessageSendService.MaxVideoBytes).
-    static let maxVideoBytes: Int64 = 100 * 1024 * 1024
+    static let maxVideoBytes: Int64 = 200 * 1024 * 1024
+    static let videoTooLarge = "Video is too large (max \(maxVideoBytes / (1024 * 1024)) MB)."
 
     func displayState(now: Date, waitingAfter: TimeInterval, isOffline: Bool) -> SendDisplayState {
         if status == .refused { return .refused(refusedReason ?? "Couldn't send this message.") }

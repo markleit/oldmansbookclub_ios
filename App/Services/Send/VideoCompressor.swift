@@ -14,29 +14,90 @@ enum VideoCompression {
 /// #146 — HEVC 1080p, matching photos' "resize before upload". Moved out of the chat screen in
 /// #204 PR 5: the engine compresses a video after it's queued, so the composer is free at once.
 ///
-/// Caps resolution rather than targeting a bitrate: AVAssetExportSession doesn't upscale, so an
-/// already-small source passes through roughly unchanged, while a 1080p/4K phone recording — the
-/// common case that blew past the 100 MB cap — gets meaningfully smaller. HEVC rather than the
-/// H.264 720p preset this started as: H.264 at 720p is ~3 Mbps, visibly softer and still ~110 MB
-/// over a full 5-minute clip; HEVC 1080p is ~2.5 Mbps and lands nearer 94 MB at the duration
-/// limit. AVPlayer has played HEVC since iOS 11. Falls back to the H.264 preset if HEVC isn't
-/// available for this asset.
+/// HEVC rather than H.264 for the picture it gives at the same size; AVPlayer has played it since
+/// iOS 11. AVAssetExportSession doesn't upscale, so a small source stays small.
+///
+/// #265 — a preset fixes the resolution, not the size. Measured on real footage, this one gives about
+/// 7 Mbps at 30 fps, 13 at 60 and 47 at 240 (slow motion): the 100 MB cap was reached after about two
+/// minutes, one, or a few seconds, not the five the app allowed. And a video already in HEVC 1080p,
+/// which is how iPhones record, is copied through as it is. So when the result is too large, it's
+/// made again to fit: the whole video, at a lower quality, and at a lower resolution if need be.
 enum VideoCompressor {
+    struct Pass: Equatable {
+        let preset: String
+        /// Compress every frame again. Otherwise a source already in the preset's format is copied
+        /// through, whatever size was asked for.
+        let reencode: Bool
+    }
+
+    static let passes = [
+        Pass(preset: AVAssetExportPresetHEVC1920x1080, reencode: false),
+        Pass(preset: AVAssetExportPresetHEVC1920x1080, reencode: true),
+        Pass(preset: AVAssetExportPreset1280x720, reencode: true),
+        Pass(preset: AVAssetExportPreset960x540, reencode: true),
+    ]
+
     /// `progress` gets 0–1 about once a second (it feeds the "Sending video" progress iOS shows
-    /// while it keeps the work going — design v2). Cancelling the calling task stops the export:
-    /// iOS ended that, and it starts again from the original the next time the app runs.
-    static func compress(_ source: URL, progress: @escaping (Double) -> Void = { _ in }) async -> VideoCompression {
+    /// while it keeps the work going — design v2), starting over if it has to be made again.
+    /// Cancelling the calling task stops the export: iOS ended that, and it starts again from the
+    /// original the next time the app runs.
+    static func compress(_ source: URL, maxBytes: Int64 = SendItem.maxVideoBytes,
+                         progress: @escaping (Double) -> Void = { _ in }) async -> VideoCompression {
+        await firstThatFits(maxBytes, size: size) { pass in
+            await run(pass, on: source, maxBytes: maxBytes, progress: progress)
+        }
+    }
+
+    /// The result of the first pass that fits; if none does, the last one's, for the caller to refuse.
+    /// Leaves no other file behind.
+    static func firstThatFits(_ maxBytes: Int64, size: (URL) -> Int64,
+                              run: (Pass) async -> VideoCompression) async -> VideoCompression {
+        var tooLarge: URL?
+        for pass in passes {
+            let result = await run(pass)
+            guard case .compressed(let output) = result else {
+                // A later try that can't be made at all: what there is already is too large.
+                if case .unsupported = result, let tooLarge { return .compressed(tooLarge) }
+                if let tooLarge { try? FileManager.default.removeItem(at: tooLarge) }
+                return result
+            }
+            if let tooLarge { try? FileManager.default.removeItem(at: tooLarge) }
+            if size(output) <= maxBytes { return result }
+            tooLarge = output
+        }
+        return tooLarge.map { .compressed($0) } ?? .unsupported
+    }
+
+    private static func size(_ url: URL) -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int64) ?? 0
+    }
+
+    private static func run(_ pass: Pass, on source: URL, maxBytes: Int64,
+                            progress: @escaping (Double) -> Void) async -> VideoCompression {
+        if Task.isCancelled { return .interrupted }
         let asset = AVURLAsset(url: source)
-        let preset = AVAssetExportSession.exportPresets(compatibleWith: asset)
-            .contains(AVAssetExportPresetHEVC1920x1080)
-            ? AVAssetExportPresetHEVC1920x1080
+        let preset = AVAssetExportSession.exportPresets(compatibleWith: asset).contains(pass.preset)
+            ? pass.preset
             : AVAssetExportPreset1920x1080
         guard let export = AVAssetExportSession(asset: asset, presetName: preset) else { return .unsupported }
+        if pass.reencode {
+            // Drawing each frame is what forces the re-encode. It also turns the video upright, and at
+            // these sizes 30 fps looks better than more frames with fewer bits each.
+            guard let composition = try? await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset) else {
+                return .unsupported
+            }
+            composition.frameDuration = CMTimeMaximum(composition.frameDuration, CMTime(value: 1, timescale: 30))
+            export.videoComposition = composition
+        }
         let output = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension("mp4")
         export.outputURL = output
         export.outputFileType = .mp4
+        // Aimed a little under: the encoder can overshoot.
+        export.fileLengthLimit = maxBytes / 10 * 9
+        // The index goes at the front, so a long video starts playing before it has all arrived.
+        export.shouldOptimizeForNetworkUse = true
         // The completion-handler API, not iOS 18's `export(to:as:)`: the deployment target is 16.
         nonisolated(unsafe) let session = export
         let reporting = Task {

@@ -17,7 +17,9 @@ enum VideoPreparation {
         case interrupted
     }
 
-    static let maxDuration: TimeInterval = 300
+    /// VideoCompressor makes anything this long fit SendItem.maxVideoBytes. Longer would mean a
+    /// visibly poor picture, or a limit that takes too long to upload.
+    static let maxDuration: TimeInterval = 600
 
     static func prepare(_ source: URL,
                         duration: (URL) async -> TimeInterval?,
@@ -25,18 +27,17 @@ enum VideoPreparation {
                         size: (URL) -> Int64,
                         progress: @escaping (Double) -> Void) async -> Outcome {
         if let seconds = await duration(source), seconds > maxDuration {
-            return .refused("Video is too long (max 5 minutes). Please trim it and try again.")
+            return .refused("Video is too long (max \(Int(maxDuration / 60)) minutes). Please trim it and try again.")
         }
-        let tooLarge = "Video is too large (max 100 MB)."
         switch await compress(source, progress) {
         case .compressed(let url):
             guard size(url) <= SendItem.maxVideoBytes else {
                 try? FileManager.default.removeItem(at: url)
-                return .refused(tooLarge)
+                return .refused(SendItem.videoTooLarge)
             }
             return .ready(url, compressed: true)
         case .unsupported:
-            return size(source) <= SendItem.maxVideoBytes ? .ready(source, compressed: false) : .refused(tooLarge)
+            return size(source) <= SendItem.maxVideoBytes ? .ready(source, compressed: false) : .refused(SendItem.videoTooLarge)
         case .interrupted:
             return .interrupted
         }
