@@ -1,3 +1,4 @@
+import notify
 import XCTest
 
 /// #204 — fire-and-forget sending, driven through the real app against the hermetic stub (CI half
@@ -319,7 +320,7 @@ final class HermeticSendUITests: HermeticTestCase {
         app.terminate()
         try setServerDown(true)
 
-        launch(freshState: false, extraArguments: ["-uiTestNoNetworkFor", "25"])
+        launch(freshState: false, extraArguments: ["-uiTestNoNetwork", "YES"])
         let library = indicator("libraryOfflineBanner")
         XCTAssertTrue(library.waitForExistence(timeout: 5), "it should know at once")
         XCTAssertEqual(library.label, "No connection — showing saved library")
@@ -330,7 +331,8 @@ final class HermeticSendUITests: HermeticTestCase {
         XCTAssertFalse(app.staticTexts["No discussion yet. Start the conversation!"].exists)
 
         try setServerDown(false)
-        XCTAssertTrue(app.staticTexts["Second seeded message"].waitForExistence(timeout: 40), "it didn't load once the network was back")
+        notify_post("com.markleit.oldmansbookclub.uitest.networkBack")
+        XCTAssertTrue(app.staticTexts["Second seeded message"].waitForExistence(timeout: 20), "it didn't load once the network was back")
         XCTAssertTrue(waitForDisappearance(chat, timeout: 5))
     }
 

@@ -1,5 +1,8 @@
 import Combine
 import Foundation
+#if DEBUG
+import notify
+#endif
 
 /// #20 — whether to tell people there's no connection, for every screen. iOS knows at once when the
 /// phone has no network; a request takes up to 30 s to find out, because it waits for one.
@@ -10,14 +13,17 @@ import Foundation
 final class Connectivity: ObservableObject {
     static let shared: Connectivity = {
         #if DEBUG
-        // A simulator can't turn its network off: `-uiTestNoNetworkFor 8` says there's none for 8 s.
-        let pretend = UserDefaults.standard.double(forKey: "uiTestNoNetworkFor")
-        if pretend > 0 {
-            let back = Date().addingTimeInterval(pretend)
-            let test = Connectivity(hasNetwork: { Date() >= back })
-            Task {
-                try? await Task.sleep(for: .seconds(pretend))
-                test.networkReturned()
+        // A simulator can't turn its network off: `-uiTestNoNetwork YES` says there's none until the test
+        // posts the notification below. (Not for a set time: a slow machine used it up before looking.)
+        if UserDefaults.standard.bool(forKey: "uiTestNoNetwork") {
+            var isBack = false
+            let test = Connectivity(hasNetwork: { isBack })
+            var token: Int32 = 0
+            notify_register_dispatch("com.markleit.oldmansbookclub.uitest.networkBack", &token, .main) { _ in
+                MainActor.assumeIsolated {
+                    isBack = true
+                    test.networkReturned()
+                }
             }
             return test
         }
