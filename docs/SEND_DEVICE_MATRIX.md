@@ -34,9 +34,9 @@ later build that touches sending.
 
 | ID | Steps | Expected |
 |---|---|---|
-| V1 | Pick a long video (2–4 min) | Progress circle while it's prepared; Send appears when ready; the time it took is reasonable (note it) |
+| V1 | Pick a long video (8–10 min, and one 4K/60 of 2–4 min) | Progress circle while it's prepared; Send appears when ready; the time it took is reasonable (note it); the picture is acceptable when played back full screen; it starts playing without a long wait |
 | V2 | Pick a video, press Home while it's preparing, come back after 10 s | Preparing carries on and Send appears; nothing was sent while you were away |
-| V3 | Pick a video over 5 minutes | "Video is too long (max 5 minutes)…" before anything is sent; the composer is cleared |
+| V3 | Pick a video over 10 minutes | "Video is too long (max 10 minutes)…" before anything is sent; the composer is cleared |
 | V4 | Pick a video, tap ✕ on it while preparing | Removed; nothing sent |
 | V6 | Film a video with the in-app camera (+ → Camera); have someone call mid-filming; decline | iOS's camera stops filming and offers what was filmed (Use Video / Retake); Use Video → it's prepared → Send works. Nothing is sent without Send |
 | V5 | Open a chat in a **different club** (if you have one), send a video while offline | Same as M5 for that club (each club keeps its own slots) |

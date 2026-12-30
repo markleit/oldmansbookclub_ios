@@ -54,7 +54,7 @@ public class MessageSendService(AppDbContext db, BlobService blob, NotificationQ
     // client-side checks. Generous headroom over the expected encoded sizes.
     private const long MaxVoiceBytes = 25L * 1024 * 1024;   // ~15 min voice is a few MB
     private const long MaxPhotoBytes = 15L * 1024 * 1024;   // resized client-side to 2048 px, ~1 MB
-    private const long MaxVideoBytes = 100L * 1024 * 1024;  // 100 MB cap (matches client)
+    private const long MaxVideoBytes = 200L * 1024 * 1024;  // SendItem.maxVideoBytes; 100 MB up to app 2.3
 
     /// #204 — the largest request body the file-body send accepts: the voice cap (the bigger of
     /// the two kinds it takes) plus headroom. MessagesController's [RequestSizeLimit] uses it so
@@ -342,7 +342,7 @@ public class MessageSendService(AppDbContext db, BlobService blob, NotificationQ
     // server stores them and creates the message. The 3-step path (upload link → blob PUT → post
     // with media_url) needs the app awake to start steps 1 and 3, which is exactly when a locked
     // or offline phone stalls; one request can be handed to iOS's background transfer at tap time
-    // and finished by iOS alone. Video stays on the 3-step path: up to 100 MB is too much to push
+    // and finished by iOS alone. Video stays on the 3-step path: up to 200 MB is too much to push
     // through App Service, whose front end cuts requests off at ~230 s.
     //
     // Order matters, and every check is BEFORE the bytes are stored, so a refused send leaves
