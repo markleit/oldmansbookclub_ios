@@ -2,7 +2,6 @@ import Combine
 import Foundation
 import UIKit
 import AVFoundation
-import Network
 
 @MainActor
 final class BookViewModel: ObservableObject {
@@ -13,7 +12,15 @@ final class BookViewModel: ObservableObject {
     @Published var isLoadingMessages = false
     @Published var isLoadingOlderMessages = false
     @Published var reachedBeginning = false
+    /// The last load failed. Stays until one works: the tries in between are silent.
     @Published var isOffline = false
+    @Published private(set) var noConnection = Connectivity.shared.noConnection
+    var connectionMessage: String? {
+        ConnectionMessage.chat(noConnection: noConnection, loadFailed: isOffline, hasMessages: !messages.isEmpty)
+    }
+    private let retry = LoadRetry()
+    private var connectivity: Set<AnyCancellable> = []
+    private var loadsRunning = 0
     @Published var messageText = ""
     // The message being replied to (inline quoted reply), if any.
     @Published var replyingTo: Message?
@@ -261,7 +268,6 @@ final class BookViewModel: ObservableObject {
     private let audioRecorder = AudioRecorder()
     /// The take being recorded (#213): pauses through an interruption, resumes within 15 s.
     private var take: RecordingTake?
-    private var networkMonitor: NWPathMonitor?
     private var recordingStartTime: Date?
 
     init(book: Book, engine: SendEngine = .shared) {
@@ -301,7 +307,11 @@ final class BookViewModel: ObservableObject {
         }
     }
 
-    func load() async {
+    /// `quietly`: a try the app makes by itself. What's on screen stays as it is until it works.
+    func load(quietly: Bool = false) async {
+        loadsRunning += 1
+        defer { loadsRunning -= 1 }
+        watchConnectivityIfNeeded()
         // This chat now owns its unread count (see UnreadStore.setActiveBook); a concurrent
         // foreground library reload must not clobber it with lagging server truth.
         UnreadStore.shared.setActiveBook(book.id)
@@ -309,14 +319,13 @@ final class BookViewModel: ObservableObject {
         // instantly instead of waiting on the fetch below.
         let cached = ChatCache.load(bookId: book.id)
         let hasCachedState = !cached.isEmpty
-        if hasCachedState {
+        if hasCachedState, !quietly || messages.isEmpty {
             // Unsent messages aren't in `messages` at all (#204): they're drawn from the SendEngine,
             // so replacing `messages` here can't hide one — the #189 "sent text vanishes" case.
             messages = cached
         }
         engine.chatOpened(clubId: book.clubId)
-        isOffline = false
-        isLoadingMessages = !hasCachedState
+        if !quietly { isLoadingMessages = !hasCachedState }
         reachedBeginning = false
 
         let bookId = book.id
@@ -334,6 +343,8 @@ final class BookViewModel: ObservableObject {
 
         do {
             let fetched = try await messagesFetch
+            markOnline()
+            retry.succeeded()
             // Merge by id so previously-paginated older messages and unconfirmed optimistic
             // entries survive across refresh; fresh fetch wins on overlapping ids (server-side
             // edits propagate). Reconciled client ids are the confirmed sends whose optimistic
@@ -358,11 +369,11 @@ final class BookViewModel: ObservableObject {
         } catch {
             // #286: never an alert — a modal took the keyboard from someone typing and lost the
             // rest of what they typed. The chat's banner says the server can't be reached instead
-            // (with or without a saved chat); it reloads when the network comes back or on reopen.
-            isOffline = true
+            // (with or without a saved chat), and it keeps trying by itself (#121).
+            if !isOffline { isOffline = true }
+            retry.failed { [weak self] in await self?.tryAgain() }
         }
         isLoadingMessages = false
-        startNetworkMonitorIfNeeded()
         startLifecycleObservers()
 
         guard !isOffline else { return }
@@ -1001,8 +1012,8 @@ final class BookViewModel: ObservableObject {
         // Leaving the chat mid-recording sends the take — it used to be lost (#213).
         finalizeRecording(.leftChat)
         preparing?.cancel()   // a picked video not sent is dropped with the composer
-        networkMonitor?.cancel()
-        networkMonitor = nil
+        retry.stop()
+        connectivity.removeAll()
         stopLifecycleObservers()
         // Hand unread authority back to server truth (library reloads may now update this book).
         if UnreadStore.shared.activeBookIdIsCurrent(book.id) { UnreadStore.shared.setActiveBook(nil) }
@@ -1062,26 +1073,22 @@ final class BookViewModel: ObservableObject {
         audioInterruptionObserver = nil
     }
 
-    private func startNetworkMonitorIfNeeded() {
-        guard networkMonitor == nil else { return }
-        let monitor = NWPathMonitor()
-        networkMonitor = monitor
-        let prevStatus = NetPathStatusBox()
-        monitor.pathUpdateHandler = { [weak self] path in
-            let wasOffline = prevStatus.value.map { $0 != .satisfied } ?? false
-            prevStatus.value = path.status
-            guard wasOffline, path.status == .satisfied else { return }
-            // Refresh what others sent while we were offline. Our own unsent messages are the
-            // SendEngine's: it hears "network back" app-wide (#204) and sends them from any screen.
-            Task { @MainActor in await self?.load() }
-        }
-        monitor.start(queue: DispatchQueue(label: "book-net-monitor"))
+    /// Loads again by itself: after a failed load, or when the network comes back.
+    private func tryAgain() async {
+        // One already on its way (waiting for a network, say) will do; if it fails it asks again.
+        guard loadsRunning == 0 else { return }
+        await load(quietly: true)
     }
-}
 
-/// Reference holder for the previous network status. NWPathMonitor serializes
-/// its handler on a single queue, so unsynchronized access to `value` is safe;
-/// the box lets the @Sendable handler mutate state without capturing a `var`.
-private final class NetPathStatusBox: @unchecked Sendable {
-    var value: NWPath.Status?
+    private func watchConnectivityIfNeeded() {
+        guard connectivity.isEmpty else { return }
+        Connectivity.shared.$noConnection
+            .sink { [weak self] in if self?.noConnection != $0 { self?.noConnection = $0 } }
+            .store(in: &connectivity)
+        // Refresh what others sent while we were offline. Our own unsent messages are the
+        // SendEngine's: it hears "network back" app-wide (#204) and sends them from any screen.
+        Connectivity.shared.cameBack
+            .sink { [weak self] in Task { @MainActor in await self?.load(quietly: true) } }
+            .store(in: &connectivity)
+    }
 }
