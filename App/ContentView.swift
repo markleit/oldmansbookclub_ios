@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var profilePath = NavigationPath()
 
     var body: some View {
+        let _ = Redraws.note("ContentView")
         TabView(selection: $selectedTab) {
             LibraryView()
                 .tabItem {

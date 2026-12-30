@@ -12,6 +12,7 @@ struct SavedMessagesSheet: View {
     @State private var errorMessage: String?
 
     var body: some View {
+        let _ = Redraws.note("SavedMessagesSheet")
         NavigationView {
             Group {
                 if viewModel.isLoadingSaved {

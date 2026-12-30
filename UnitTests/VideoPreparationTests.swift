@@ -21,16 +21,22 @@ final class VideoPreparationTests: XCTestCase {
         XCTAssertEqual(outcome, .ready(copy, compressed: true))
     }
 
-    func testOverFiveMinutesIsRefusedBeforeCompressing() async {
-        let outcome = await prepare(duration: 301, result: .unsupported)
-        XCTAssertEqual(outcome, .refused("Video is too long (max 5 minutes). Please trim it and try again."))
+    func testOverTenMinutesIsRefusedBeforeCompressing() async {
+        let outcome = await prepare(duration: 601, result: .unsupported)
+        XCTAssertEqual(outcome, .refused("Video is too long (max 10 minutes). Please trim it and try again."))
+    }
+
+    func testTenMinutesIsAllowed() async {
+        let copy = URL(fileURLWithPath: "/tmp/copy.mp4")
+        let outcome = await prepare(duration: 600, result: .compressed(copy), sizes: [copy: SendItem.maxVideoBytes])
+        XCTAssertEqual(outcome, .ready(copy, compressed: true))
     }
 
     func testTooLargeEvenCompressedIsRefusedBeforeSending() async {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         FileManager.default.createFile(atPath: copy.path, contents: Data([1]))
         let outcome = await prepare(result: .compressed(copy), sizes: [copy: SendItem.maxVideoBytes + 1])
-        XCTAssertEqual(outcome, .refused("Video is too large (max 100 MB)."))
+        XCTAssertEqual(outcome, .refused("Video is too large (max 200 MB)."))
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "the oversized copy is cleaned up")
     }
 
@@ -38,7 +44,7 @@ final class VideoPreparationTests: XCTestCase {
         let small = await prepare(result: .unsupported)
         XCTAssertEqual(small, .ready(source, compressed: false))
         let large = await prepare(result: .unsupported, sizes: [source: SendItem.maxVideoBytes + 1])
-        XCTAssertEqual(large, .refused("Video is too large (max 100 MB)."))
+        XCTAssertEqual(large, .refused("Video is too large (max 200 MB)."))
     }
 
     func testLeavingTheAppMidwayIsNotARefusal() async {

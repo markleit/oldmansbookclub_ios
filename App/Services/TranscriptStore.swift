@@ -67,7 +67,7 @@ final class TranscriptStore: ObservableObject {
             let localURL: URL
             if let cached = AudioCache.shared.cachedFileURL(for: url) {
                 localURL = cached
-            } else if let (tmp, _) = try? await URLSession.shared.download(from: url) {
+            } else if let (tmp, _) = try? await URLSession.shared.download(from: await MediaLinks.shared.usable(url)) {
                 let m4a = tmp.deletingPathExtension().appendingPathExtension("m4a")
                 try? FileManager.default.moveItem(at: tmp, to: m4a)
                 localURL = m4a

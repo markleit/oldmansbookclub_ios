@@ -170,6 +170,21 @@ public class MessagesTests(TestAppFixture fixture) : IntegrationTestBase(fixture
         Assert.Equal("🔥", reaction.Emoji);
     }
 
+    /// #264 — the app's "I mean guy!" sticker is stored as its words. A tighter emoji check would
+    /// silently break it.
+    [Fact]
+    public async Task The_i_mean_guy_sticker_is_a_reaction_like_any_other()
+    {
+        var (club, book, me, other) = await ArrangeAsync();
+        var message = await InsertMessageAsync(book.Id, club.Id, other.Id);
+
+        var response = await me.Client.PostAsJsonAsync($"/books/{book.Id}/messages/{message.Id}/reactions", new { emoji = "I mean guy!" });
+
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var history = await (await other.Client.GetAsync($"/books/{book.Id}/messages")).Content.ReadAsStringAsync();
+        Assert.Contains("\"emoji\":\"I mean guy!\"", history);
+    }
+
     [Fact]
     public async Task Removing_a_reaction_is_idempotent_and_only_broadcasts_when_something_changed()
     {

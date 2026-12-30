@@ -11,10 +11,14 @@ struct LibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        let _ = Redraws.note("LibraryView")
         NavigationStack(path: $navigationPath) {
             VStack(spacing: 0) {
-                if viewModel.isOffline {
-                    Label("Offline — showing cached library", systemImage: "wifi.slash")
+                if let banner = viewModel.connectionMessage {
+                    Label(banner, systemImage: "wifi.slash")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(banner)   // not the icon's "Wi-Fi Off"
+                        .accessibilityIdentifier("libraryOfflineBanner")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity)
@@ -24,11 +28,10 @@ struct LibraryView: View {
                 ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
 
-                    if let error = viewModel.errorMessage {
-                        VStack(spacing: 12) {
-                            Text(error).foregroundColor(.secondary)
-                            Button("Retry") { Task { await viewModel.load(force: true) } }
-                        }
+                    // Nothing saved to show, and the banner says why. It tries again by itself; this is
+                    // for someone who'd rather not wait.
+                    if viewModel.books.isEmpty, viewModel.isOffline, !viewModel.isLoading {
+                        Button("Try Again") { Task { await viewModel.load(force: true) } }
                         .frame(maxWidth: .infinity)
                         .padding(.top, 60)
                     }
@@ -71,7 +74,7 @@ struct LibraryView: View {
                         }
                     }
 
-                    if viewModel.books.isEmpty && viewModel.errorMessage == nil && !viewModel.isLoading {
+                    if viewModel.books.isEmpty && viewModel.connectionMessage == nil && !viewModel.isLoading {
                         Text("No books yet. Add one to get started.")
                             .foregroundColor(.secondary)
                             .frame(maxWidth: .infinity)
@@ -81,7 +84,7 @@ struct LibraryView: View {
                 .padding(.vertical)
             }
             .refreshable { await viewModel.load(force: true) }
-            .overlay { if viewModel.isLoading { ProgressView() } }
+            .overlay { if viewModel.isLoading && !viewModel.noConnection { ProgressView() } }
             .navigationTitle(viewModel.clubName ?? "Library")
             .navigationDestination(for: Book.self) { book in
                 BookDetailView(
@@ -258,6 +261,7 @@ struct CurrentBookCard: View {
     @ObservedObject private var unreadStore = UnreadStore.shared
 
     var body: some View {
+        let _ = Redraws.note("CurrentBookCard")
         HStack(spacing: 16) {
             CachedBookCover(urlString: book.coverBlobUrl, width: 80, height: 120, cornerRadius: 8, refreshToken: refreshToken)
                 .overlay(alignment: .topTrailing) { UnreadBadge(count: unreadStore.counts[book.id] ?? 0) }
@@ -339,6 +343,7 @@ struct PastBookRow: View {
     @ObservedObject private var unreadStore = UnreadStore.shared
 
     var body: some View {
+        let _ = Redraws.note("PastBookRow")
         HStack(spacing: 12) {
             CachedBookCover(urlString: book.coverBlobUrl, width: 36, height: 52, cornerRadius: 4, refreshToken: refreshToken)
                 .overlay(alignment: .topTrailing) { UnreadBadge(count: unreadStore.counts[book.id] ?? 0) }

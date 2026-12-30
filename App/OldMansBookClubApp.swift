@@ -52,6 +52,7 @@ struct RootView: View {
     }
 
     var body: some View {
+        let _ = Redraws.note("RootView")
         Group {
             if auth.isAuthenticated {
                 ContentView()

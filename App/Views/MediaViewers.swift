@@ -131,11 +131,13 @@ private struct PhotoPage: View {
         }
         // The chat bubble already decoded this photo — open instantly from the cache.
         if let cached = await ImageCache.shared.get(url) { image = cached; return }
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
+        // Pages swiped to may be photos never scrolled past, whose saved link has expired (#300).
+        let link = await MediaLinks.shared.usable(url)
+        let request = URLRequest(url: link, cachePolicy: .returnCacheDataElseLoad)
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let decoded = UIImage(data: data) else {
-            loadFailed = true
+            loadFailed = !Task.isCancelled   // cancelled = replaced by a load with a fresh link
             return
         }
         ImageCache.shared[url] = decoded
@@ -493,13 +495,15 @@ struct FullScreenVideoView: View {
                 }
             )
         }
-        .onAppear {
+        .task {
             // Finalize-and-send any in-progress recording before claiming AVAudioSession for
             // playback — the two silently fight over the shared session otherwise (#160).
             AudioRecorder.forceStopForPlayback?()
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
             try? AVAudioSession.sharedInstance().setActive(true)
-            let p = AVPlayer(url: url)
+            let link = await MediaLinks.shared.usable(url)
+            guard !Task.isCancelled else { return }   // closed while fetching a fresh link
+            let p = AVPlayer(url: link)
             player = p
             p.play()
         }

@@ -30,6 +30,7 @@ struct ManageClubsView: View {
     }
 
     var body: some View {
+        let _ = Redraws.note("ManageClubsView")
         Form {
             clubListSection
             createSection

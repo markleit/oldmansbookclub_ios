@@ -3,6 +3,24 @@ import Combine
 import UIKit
 import OSLog
 
+/// How far the playing message has got, ten times a second. Apart from AudioPlayerService so that only
+/// what shows the moving position watches it (#9): every voice message on screen watches the service,
+/// to know whether it's the one playing, and each tick used to redraw them all.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    /// For messages that aren't playing: never moves, so watching it costs nothing.
+    static let stopped = PlaybackClock()
+
+    @Published fileprivate(set) var progress: Double = 0
+    @Published fileprivate(set) var currentSeconds: Int = 0
+
+    /// Only changes are published: a second lasts ten ticks.
+    func set(progress: Double? = nil, currentSeconds: Int? = nil) {
+        if let progress, progress != self.progress { self.progress = progress }
+        if let currentSeconds, currentSeconds != self.currentSeconds { self.currentSeconds = currentSeconds }
+    }
+}
+
 @MainActor
 final class AudioPlayerService: ObservableObject {
     static let shared = AudioPlayerService()
@@ -41,8 +59,15 @@ final class AudioPlayerService: ObservableObject {
     // The book the currently-playing message belongs to. Published purely so other surfaces
     // (CarPlay) can locate the right chat to mirror — does not affect phone playback behavior.
     @Published private(set) var playingBookId: UUID?
-    @Published private(set) var progress: Double = 0
-    @Published private(set) var currentSeconds: Int = 0
+    let clock = PlaybackClock()
+    private(set) var progress: Double {
+        get { clock.progress }
+        set { clock.set(progress: newValue) }
+    }
+    private(set) var currentSeconds: Int {
+        get { clock.currentSeconds }
+        set { clock.set(currentSeconds: newValue) }
+    }
     @Published private(set) var isBuffering: Bool = false
     // True only while the item's PLAYBACK CLOCK is actually advancing between ticks. This is the
     // signal CarPlay uses to run the Now Playing scrubber (rate 1). timeControlStatus == .playing
@@ -77,6 +102,14 @@ final class AudioPlayerService: ObservableObject {
     // messages; CarPlay advances through its "play all unheard" queue.
     var nextToPlay: ((UUID) -> Message?)?
 
+    /// #300 — a voice message couldn't be played, even with a fresh link: the chat says so.
+    let playbackFailed = PassthroughSubject<UUID, Never>()
+    // The chat being played, kept across auto-advance (playingBookId isn't) to look up fresh links.
+    private var linkBookId: UUID?
+    // Identifies the latest play/pause/stop, so a fresh link that arrives late can't restart
+    // something the user has since stopped or moved on from.
+    private var playRequest = 0
+
     private var player: AVPlayer?
     private var timerCancellable: AnyCancellable?
     private var bufferCancellable: AnyCancellable?
@@ -85,8 +118,8 @@ final class AudioPlayerService: ObservableObject {
     // auto-advance queue moving if the clock misses the end or the item can't load (#93).
     private var endCancellable: AnyCancellable?
     private var failCancellable: AnyCancellable?
-    // The item we've already advanced past — dedupes the clock, the didPlayToEnd notification, and a
-    // load failure so they can't advance more than once for the same item.
+    // The item we've already dealt with — dedupes the clock, the didPlayToEnd notification, and a
+    // load failure so they can't act more than once on the same item.
     private weak var lastResolvedItem: AVPlayerItem?
     // Set when an explicit reposition happens (new message, resume seek, user seek/skip) so the
     // next tick may accept a backward time. Otherwise tick rejects backward jumps, which are the
@@ -166,6 +199,7 @@ final class AudioPlayerService: ObservableObject {
     }
 
     func pause() {
+        playRequest += 1
         saveCurrentPosition(completed: false)
         isUserInitiatedPause = true
         player?.pause()
@@ -225,6 +259,7 @@ final class AudioPlayerService: ObservableObject {
     // message build a fresh AVPlayer, which re-handshakes the wireless transport (airplayd) and
     // stutters. Pausing keeps the stream connected so the next voice reuses it seamlessly.
     func suspendPlayerKeepingSession() {
+        playRequest += 1
         saveCurrentPosition(completed: false)
         player?.pause()
         playingMessageId = nil
@@ -234,11 +269,14 @@ final class AudioPlayerService: ObservableObject {
         Self.alog("🔊 suspend keepPlayer=\(player != nil)")
     }
 
-    private func play(message: Message, bookId: UUID? = nil, fromStart: Bool = false) {
+    // `withFreshLink`: this is the second try, with a link just fetched — if it fails too, give up.
+    private func play(message: Message, bookId: UUID? = nil, fromStart: Bool = false, withFreshLink: Bool = false) {
         // Finalize-and-send any in-progress recording before claiming AVAudioSession for
         // playback — the two silently fight over the shared session otherwise (#160).
         AudioRecorder.forceStopForPlayback?()
         saveCurrentPosition(completed: false)   // remember where the outgoing message was
+        playRequest += 1
+        linkBookId = bookId ?? linkBookId
         playingRecordedDuration = Double(message.durationSeconds ?? 0)
         guard let urlStr = message.mediaUrl, let url = URL(string: urlStr) else {
             stopCurrentPlayer(deactivateSession: false); return
@@ -273,6 +311,9 @@ final class AudioPlayerService: ObservableObject {
         if let cached = AudioCache.shared.cachedFileURL(for: url) {
             playURL = cached
             isCached = true
+        } else if MediaLink.isExpired(url), !withFreshLink {
+            playWithFreshLink(message, bookId: bookId, fromStart: fromStart)
+            return
         } else {
             playURL = url
             isCached = false
@@ -324,7 +365,7 @@ final class AudioPlayerService: ObservableObject {
             .sink { [weak self] status in
                 guard let self else { return }
                 self.isBuffering = (status == .waitingToPlayAtSpecifiedRate)
-                if status != .playing { self.isAdvancing = false }   // tick promotes once the clock moves
+                if status != .playing, self.isAdvancing { self.isAdvancing = false }   // tick promotes once the clock moves
                 Self.alog("🔊 status=\(status.rawValue) buffering=\(self.isBuffering) route=\(Self.routeDesc())")
                 if status == .playing { hasStartedPlaying = true }
                 if status == .paused, hasStartedPlaying, !self.isUserInitiatedPause, !self.isInterrupted, self.playingMessageId != nil {
@@ -342,31 +383,73 @@ final class AudioPlayerService: ObservableObject {
         // if it misses the end (timer starvation / a pause-at-end race) this still advances the queue.
         endCancellable = NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.advancePast(item, heard: true) }
-        // The item couldn't load (e.g. a stale streaming URL) or failed mid-playback. Skip past it
-        // instead of spinning forever on `guard item.status == .readyToPlay` in tick() (#93). A
-        // skipped item is NOT marked heard, so it stays unheard and can be retried after a refresh.
+            .sink { [weak self] _ in self?.advancePast(item) }
+        // The item couldn't load or failed mid-playback. Try once more with a fresh link, then stop
+        // and say so (#300). It used to skip to the next message (#93), but whatever broke one link
+        // had usually broken the next: a tap raced through the chat in silence. It's NOT marked
+        // heard, so it stays unheard.
         failCancellable = Publishers.Merge(
             item.publisher(for: \.status).filter { $0 == .failed }.map { _ in () },
             NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item).map { _ in () }
         )
         .receive(on: DispatchQueue.main)
-        .sink { [weak self] _ in self?.advancePast(item, heard: false) }
+        .sink { [weak self] _ in
+            guard let self, item === self.player?.currentItem, item !== self.lastResolvedItem else { return }
+            if withFreshLink || isCached {
+                self.giveUp(on: message.id)
+            } else {
+                self.playWithFreshLink(message, bookId: bookId, fromStart: fromStart)
+            }
+        }
     }
 
-    // Single funnel for leaving the current item — whether it finished cleanly (heard) or failed to
-    // load/play (skip). Guarded by item identity so the polling clock, the didPlayToEnd
-    // notification, and a load failure can't advance more than once for the same item.
-    private func advancePast(_ item: AVPlayerItem?, heard: Bool) {
+    // The link in `message` is no good: show it as loading, fetch a fresh one, and play that.
+    private func playWithFreshLink(_ message: Message, bookId: UUID?, fromStart: Bool) {
+        // Let go of the item that was playing or failed — its clock and end notification must not
+        // be taken for this message's.
+        timerCancellable?.cancel()
+        bufferCancellable?.cancel()
+        endCancellable?.cancel()
+        failCancellable?.cancel()
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        playingMessageId = message.id
+        playingBookId = bookId
+        progress = 0
+        currentSeconds = 0
+        isAdvancing = false
+        isBuffering = true
+        playRequest += 1
+        let request = playRequest
+        Task {
+            var fresh: URL?
+            if let url = message.mediaUrl.flatMap(URL.init(string:)) {
+                fresh = await MediaLinks.shared.replacement(for: url, bookId: self.linkBookId, sentAt: message.sentAt)
+            }
+            guard request == self.playRequest else { return }   // paused, stopped or moved on
+            guard let fresh else { self.giveUp(on: message.id); return }
+            var renewed = message
+            renewed.mediaUrl = fresh.absoluteString
+            self.play(message: renewed, bookId: bookId, fromStart: fromStart, withFreshLink: true)
+        }
+    }
+
+    private func giveUp(on id: UUID) {
+        Self.alog("🔊 item failed id=\(id)")
+        lastResolvedItem = player?.currentItem
+        stopCurrentPlayer(deactivateSession: false)
+        deactivateAudioSession()
+        playbackFailed.send(id)
+    }
+
+    // Single funnel for leaving an item that finished cleanly. Guarded by item identity so the
+    // polling clock and the didPlayToEnd notification can't advance more than once for the same item.
+    private func advancePast(_ item: AVPlayerItem?) {
         guard let item, item === player?.currentItem, item !== lastResolvedItem else { return }
         lastResolvedItem = item
         guard let finishedId = playingMessageId else { return }
-        if heard {
-            saveCurrentPosition(completed: true)   // mark fully played (green)
-            onPlaybackCompleted?(finishedId)       // mark-heard / UI side effects (CarPlay advance too)
-        } else {
-            Self.alog("🔊 item failed/stalled id=\(finishedId) — skipping to next")
-        }
+        saveCurrentPosition(completed: true)   // mark fully played (green)
+        onPlaybackCompleted?(finishedId)       // mark-heard / UI side effects (CarPlay advance too)
         // Reuse the player for the next message (replaceCurrentItem) to keep the wireless CarPlay
         // transport stream alive across the boundary.
         if playingMessageId == finishedId, let next = nextToPlay?(finishedId) {
@@ -380,6 +463,7 @@ final class AudioPlayerService: ObservableObject {
     }
 
     private func stopCurrentPlayer(deactivateSession: Bool = true) {
+        playRequest += 1
         Self.alog("🔊 destroyPlayer deactivate=\(deactivateSession) hadPlayer=\(player != nil)")
         isUserInitiatedPause = true
         timerCancellable?.cancel()
@@ -424,7 +508,9 @@ final class AudioPlayerService: ObservableObject {
         // The clock advanced since the last tick → audio is really playing (not just claiming to
         // during warmup). CarPlay gates the Now Playing rate on this so the scrubber never runs
         // ahead of the audio and snaps back.
-        isAdvancing = current > lastAdvanceCheckTime + 0.02
+        let advancing = current > lastAdvanceCheckTime + 0.02
+        // Setting it publishes even when it's the same, and this runs ten times a second (#9).
+        if isAdvancing != advancing { isAdvancing = advancing }
         lastAdvanceCheckTime = current
         // Display against the recorded total (if known) so the bar/counter never
         // overrun it; playback still completes at the real file end below.
@@ -432,7 +518,7 @@ final class AudioPlayerService: ObservableObject {
         progress = min(current / displayTotal, 1.0)
         currentSeconds = min(Int(current), playingDurationSeconds > 0 ? playingDurationSeconds : Int(duration))
         if current >= duration - 0.05 {
-            advancePast(item, heard: true)
+            advancePast(item)
         }
     }
 

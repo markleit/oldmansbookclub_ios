@@ -1,3 +1,4 @@
+import notify
 import XCTest
 
 /// #204 — fire-and-forget sending, driven through the real app against the hermetic stub (CI half
@@ -285,6 +286,54 @@ final class HermeticSendUITests: HermeticTestCase {
         XCTAssertEqual(banner.label, "Can't reach the server — showing saved messages")
         XCTAssertTrue(app.staticTexts["Second seeded message"].exists, "the saved chat should still show")
         XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    // MARK: - #20/#121: saying so at once, and recovering without being reopened
+
+    /// The server was away and comes back. Nothing tells the phone; the screens find out themselves.
+    func test121TheLibraryAndChatRecoverByThemselvesWhenTheServerIsBack() throws {
+        try setServerDown(false)
+        launch()   // signed in, with nothing saved yet
+        XCTAssertTrue(app.staticTexts["Discussion"].firstMatch.waitForExistence(timeout: 15))
+        app.terminate()
+        try setServerDown(true)
+        launch(freshState: false)
+        let library = indicator("libraryOfflineBanner")
+        XCTAssertTrue(library.waitForExistence(timeout: 20), "the library didn't say it can't reach the server")
+        XCTAssertEqual(library.label, "Can't reach the server — showing saved library")
+        openCurrentBook()
+        let chat = indicator("chatOfflineBanner")
+        XCTAssertTrue(chat.waitForExistence(timeout: 20))
+
+        try setServerDown(false)   // and nobody touches the phone
+
+        XCTAssertTrue(app.staticTexts["Second seeded message"].waitForExistence(timeout: 45), "the chat didn't recover by itself")
+        XCTAssertTrue(waitForDisappearance(chat, timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(waitForDisappearance(library, timeout: 45), "the library didn't recover by itself")
+    }
+
+    /// The phone has no network: said at once, not after the half minute a request waits for one.
+    func test20NoNetworkIsSaidAtOnceAndClearsWhenItsBack() throws {
+        launch()
+        XCTAssertTrue(app.staticTexts["Discussion"].firstMatch.waitForExistence(timeout: 15))
+        app.terminate()
+        try setServerDown(true)
+
+        launch(freshState: false, extraArguments: ["-uiTestNoNetwork", "YES"])
+        let library = indicator("libraryOfflineBanner")
+        XCTAssertTrue(library.waitForExistence(timeout: 5), "it should know at once")
+        XCTAssertEqual(library.label, "No connection — showing saved library")
+        openCurrentBook()
+        let chat = indicator("chatOfflineBanner")
+        XCTAssertTrue(chat.waitForExistence(timeout: 3))
+        XCTAssertEqual(chat.label, "No connection — messages will show when it's back")
+        XCTAssertFalse(app.staticTexts["No discussion yet. Start the conversation!"].exists)
+
+        try setServerDown(false)
+        notify_post("com.markleit.oldmansbookclub.uitest.networkBack")
+        XCTAssertTrue(app.staticTexts["Second seeded message"].waitForExistence(timeout: 20), "it didn't load once the network was back")
+        XCTAssertTrue(waitForDisappearance(chat, timeout: 5))
     }
 
     func testServerErrorsAreRetriedAutomatically() throws {

@@ -44,6 +44,9 @@ struct BookDetailView: View {
     // we've scrolled to it. Lets us jump straight to the tapped message (and warm
     // its audio) instead of parking on "newest cached" and showing the pill.
     @State private var targetMessageId: UUID? = nil
+    // The message being scrolled to, while land(on:) is at it, and where it is.
+    @State private var landingId: UUID? = nil
+    @State private var landing = Landing()
     var onDeleted: (() -> Void)?
     var onStatusChanged: ((BookStatus) -> Void)?
     var onUpdated: ((Book) -> Void)?
@@ -56,12 +59,11 @@ struct BookDetailView: View {
     }
 
     var body: some View {
+        let _ = Redraws.note("BookDetailView")
         VStack(spacing: 0) {
-            if viewModel.isOffline {
-                // #286: "server", not "offline" — the phone's network may be fine.
-                let banner = viewModel.messages.isEmpty
-                    ? "Can't reach the server — messages will show when it's back"
-                    : "Can't reach the server — showing saved messages"
+            // "No connection" the moment the phone has none (#20); "Can't reach the server" when a load
+            // failed and the phone's network may be fine (#286).
+            if let banner = viewModel.connectionMessage {
                 Label(banner, systemImage: "wifi.slash")
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(banner)   // not the icon's "Wi-Fi Off"
@@ -73,7 +75,7 @@ struct BookDetailView: View {
                     .background(Color(.systemGray6))
             }
 
-            if viewModel.isLoadingMessages {
+            if viewModel.isLoadingMessages && !viewModel.noConnection {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewModel.visibleMessages.isEmpty {
                 // #189: visibleMessages, not messages — `messages` holds only what the server has
@@ -81,7 +83,7 @@ struct BookDetailView: View {
                 // with the server unreachable) sat hidden behind this text until it was confirmed.
                 // #286: and when nothing could be loaded, don't claim there's no discussion — the
                 // banner above says why it's empty.
-                if viewModel.isOffline {
+                if viewModel.connectionMessage != nil {
                     Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     Text("No discussion yet. Start the conversation!")
@@ -118,10 +120,9 @@ struct BookDetailView: View {
                             }
                             ForEach(viewModel.visibleMessages.reversed()) { message in
                                 MessageRow(message: message, viewModel: viewModel, onJumpToParent: { parentId in
-                                    withAnimation(.easeInOut(duration: 0.25)) {
-                                        proxy.scrollTo(parentId, anchor: .center)
-                                    }
+                                    Task { await land(on: parentId, anchor: .center, proxy: proxy) }
                                 })
+                                    .modifier(LandingProbe(landing: landingId == message.id ? landing : nil))
                                     .id(message.id)
                                     .onAppear { visibleMessageIds.insert(message.id) }
                                     .onDisappear { visibleMessageIds.remove(message.id) }
@@ -176,9 +177,7 @@ struct BookDetailView: View {
                             Button {
                                 Task {
                                     guard await viewModel.loadThrough(pill.target) else { return }
-                                    withAnimation(.easeOut(duration: 0.25)) {
-                                        proxy.scrollTo(pill.target, anchor: .top)
-                                    }
+                                    await land(on: pill.target, anchor: .top, proxy: proxy)
                                 }
                             } label: {
                                 HStack(spacing: 6) {
@@ -557,6 +556,22 @@ struct BookDetailView: View {
 
     // Scroll to a specific message (the one a notification was tapped for) and, if it's
     // a voice message, warm its audio into AudioCache so the first tap plays instantly.
+    /// Scrolls to a message that may be far away. One scroll isn't enough: the chat guesses the heights
+    /// of messages it hasn't drawn, so past a tall photo it stopped short, with the message just off
+    /// screen. Scrolls again until the message is really on screen, then leaves the chat alone.
+    private func land(on id: UUID, anchor: UnitPoint, proxy: ScrollViewProxy) async {
+        landing.top = nil
+        landingId = id
+        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(id, anchor: anchor) }
+        for delay in [350, 200, 300, 500, 800] {
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard landingId == id else { return }   // on the way to another one now
+            if landing.isOnScreen { break }
+            proxy.scrollTo(id, anchor: anchor)
+        }
+        landingId = nil
+    }
+
     private func focusMessage(_ id: UUID, proxy: ScrollViewProxy) {
         withAnimation(.easeOut(duration: 0.25)) {
             proxy.scrollTo(id, anchor: .bottom)
@@ -564,6 +579,37 @@ struct BookDetailView: View {
         guard let msg = viewModel.visibleMessages.first(where: { $0.id == id }),
               msg.type == .voice, let urlStr = msg.mediaUrl, let url = URL(string: urlStr) else { return }
         AudioCache.shared.prefetch(url)
+    }
+}
+
+/// Where the message being scrolled to is. Not observable: it moves on every frame of a scroll, and
+/// nothing is drawn from it.
+@MainActor
+final class Landing {
+    var top: CGFloat?   // from the top of the screen; nil until the message is drawn
+
+    /// Below the chat's title bar and above the message field.
+    var isOnScreen: Bool {
+        guard let top else { return false }
+        return top > 50 && top < UIScreen.main.bounds.height - 180
+    }
+}
+
+/// Reports where a message is, for the one being scrolled to only: nil measures nothing.
+private struct LandingProbe: ViewModifier {
+    let landing: Landing?
+
+    func body(content: Content) -> some View {
+        content.background {
+            if let landing {
+                GeometryReader { geo in
+                    let top = geo.frame(in: .global).minY
+                    Color.clear
+                        .onAppear { landing.top = top }
+                        .onChange(of: top) { landing.top = $0 }
+                }
+            }
+        }
     }
 }
 
@@ -576,6 +622,10 @@ private struct SaveFeedback: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toast($viewModel.toast)
+            .onReceive(AudioPlayerService.shared.playbackFailed) { _ in
+                viewModel.toast = Toast(text: "Couldn't play this voice message. Check your connection and try again.",
+                                        systemImage: "exclamationmark.triangle.fill")
+            }
             .alert("Can't Save to Photos", isPresented: $viewModel.photosAccessDenied) {
                 Button("Open Settings") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
@@ -607,6 +657,7 @@ struct MessageRow: View {
     static let reactionEmojis = ["👍", "❤️", "😂", "😮", "😢", "🎉"]
 
     var body: some View {
+        let _ = Redraws.note("MessageRow")
         HStack(alignment: .bottom, spacing: 8) {
             if isMe {
                 Spacer()
@@ -635,10 +686,10 @@ struct MessageRow: View {
                         replyChip(parentId: parentId)
                     }
                     messageBubble
-                        .overlay(alignment: isMe ? .topLeading : .topTrailing) {
+                        .overlay {
                             // iMessage-style: reaction badge overlaps the bubble's outer top
                             // corner (top-right for received, top-left for your own).
-                            reactionPills.offset(x: isMe ? -6 : 6, y: -12)
+                            ReactionPlacement(onLeft: isMe) { reactionPills }
                         }
                     Text(formatMessageDate(message.sentAt))
                         .font(.caption2)
@@ -724,7 +775,8 @@ struct MessageRow: View {
                     .accessibilityIdentifier("addEmojiReactionButton")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                stickerButton
                 Divider()
             }
             actionMenuButtons
@@ -736,6 +788,28 @@ struct MessageRow: View {
         } else {
             menu
         }
+    }
+
+    // #264 — on its own line: the row above is as wide as a small phone allows.
+    private var stickerButton: some View {
+        let sticker = ReactionSticker.iMeanGuy
+        return Button {
+            showReactMenu = false
+            viewModel.toggleReaction(sticker, on: message)
+        } label: {
+            ReactionGlyph(reaction: sticker, size: 22)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    message.myReactionEmoji == sticker ? Color.accentColor.opacity(0.25) : Color.clear,
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(sticker)
+        .accessibilityIdentifier("quickReaction.sticker")
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -929,7 +1003,7 @@ struct MessageRow: View {
                 ForEach(tallies) { t in
                     Button { showReactionsPopup = true } label: {
                         HStack(spacing: 3) {
-                            Text(t.emoji).font(.system(size: 13))
+                            ReactionGlyph(reaction: t.emoji, size: 13)
                             Text("\(t.count)")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(t.mine ? .white : .secondary)
@@ -1099,7 +1173,7 @@ struct ReactionsPopupView: View {
                 } else {
                     List(reactors) { r in
                         HStack(spacing: 10) {
-                            Text(r.emoji).font(.title3)
+                            ReactionGlyph(reaction: r.emoji, size: 20)
                             Text(r.displayName)
                             Spacer()
                         }
@@ -1169,6 +1243,63 @@ struct EditMessageSheet: View {
     }
 }
 
+/// The position bar and time of a voice message. The only part of a bubble that watches the clock, so
+/// the only part drawn again as it ticks (#9).
+struct VoiceScrubber: View {
+    @ObservedObject var clock: PlaybackClock
+    let isPlaying: Bool
+    let savedFraction: Double
+    let totalSeconds: Int
+    let trackColor: Color
+    let barColor: Color
+    let thumbColor: Color
+    let onScrub: (Double) -> Void
+    @GestureState private var isScrubbing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                let frac = isPlaying ? clock.progress : savedFraction
+                let thumb: CGFloat = isScrubbing ? 20 : 14
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(trackColor)
+                        .frame(height: 6)
+                    Capsule()
+                        .fill(barColor)
+                        .frame(width: geo.size.width * frac, height: 6)
+                    // Draggable position indicator — shows the live position while
+                    // playing and the persisted resume point on idle bubbles.
+                    Circle()
+                        .fill(thumbColor)
+                        .frame(width: thumb, height: thumb)
+                        .overlay(Circle().stroke(Color.black.opacity(0.12), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+                        .offset(x: min(max(geo.size.width * frac - thumb / 2, 0), geo.size.width - thumb))
+                        .animation(.easeOut(duration: 0.12), value: isScrubbing)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($isScrubbing) { _, state, _ in state = true }
+                        .onChanged { value in onScrub(max(0, min(1, value.location.x / geo.size.width))) }
+                )
+            }
+            .frame(height: 28)
+
+            Text(Self.format(isPlaying ? clock.currentSeconds : totalSeconds))
+                .font(.caption2)
+                .monospacedDigit()
+                .accessibilityIdentifier(isPlaying ? "voiceElapsed" : "voiceLength")
+        }
+    }
+
+    static func format(_ seconds: Int) -> String {
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
 struct VoiceMessageBubble: View {
     let message: Message
     let isMe: Bool
@@ -1178,7 +1309,6 @@ struct VoiceMessageBubble: View {
     @ObservedObject private var audio = AudioPlayerService.shared
     @ObservedObject private var store = PlaybackProgressStore.shared
     @ObservedObject private var heard = HeardStore.shared
-    @GestureState private var isScrubbing = false
     @State private var showSpeedSlider = false
     @State private var showTranscription = false
     @State private var transcription: String?
@@ -1212,9 +1342,8 @@ struct VoiceMessageBubble: View {
         // chip, light on the dark-mode chip, instead of a dark-grey icon vanishing into it.
         return isMe ? myBlue : .primary
     }
-    // Live position while playing; otherwise the persisted resume position.
-    private var displayFraction: Double {
-        if isPlaying { return audio.progress }
+    // Where an idle message will resume from.
+    private var savedFraction: Double {
         guard totalSeconds > 0 else { return 0 }
         let position = store.position(for: message.id)
         // A finished message whose stored position is within a second of the end is at the end:
@@ -1234,6 +1363,7 @@ struct VoiceMessageBubble: View {
     }
 
     var body: some View {
+        let _ = Redraws.note("VoiceMessageBubble")
         VStack(alignment: .leading, spacing: 6) {
             controlsRow
             if showTranscription {
@@ -1298,47 +1428,20 @@ struct VoiceMessageBubble: View {
                 .accessibilityIdentifier("voicePlayButton")
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                GeometryReader { geo in
-                    let frac = displayFraction
-                    let thumb: CGFloat = isScrubbing ? 20 : 14
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(isPlaying ? Color.white.opacity(0.3) : (isMe ? Color.white.opacity(0.35) : Color(.systemGray3)))
-                            .frame(height: 6)
-                        Capsule()
-                            .fill(barColor)
-                            .frame(width: geo.size.width * frac, height: 6)
-                        // Draggable position indicator — shows the live position while
-                        // playing and the persisted resume point on idle bubbles.
-                        Circle()
-                            .fill(isFullyPlayed ? .green : barColor)   // green once fully listened to
-                            .frame(width: thumb, height: thumb)
-                            .overlay(Circle().stroke(Color.black.opacity(0.12), lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
-                            .offset(x: min(max(geo.size.width * frac - thumb / 2, 0), geo.size.width - thumb))
-                            .animation(.easeOut(duration: 0.12), value: isScrubbing)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .updating($isScrubbing) { _, state, _ in state = true }
-                            .onChanged { value in
-                                let f = max(0, min(1, value.location.x / geo.size.width))
-                                if isPlaying {
-                                    audio.seek(to: f)            // live scrub
-                                } else {
-                                    store.setPosition(id: message.id, fraction: f, duration: totalSeconds)
-                                }
-                            }
-                    )
+            VoiceScrubber(
+                clock: isPlaying ? audio.clock : .stopped,
+                isPlaying: isPlaying,
+                savedFraction: savedFraction,
+                totalSeconds: totalSeconds,
+                trackColor: isPlaying ? Color.white.opacity(0.3) : (isMe ? Color.white.opacity(0.35) : Color(.systemGray3)),
+                barColor: barColor,
+                thumbColor: isFullyPlayed ? .green : barColor   // green once fully listened to
+            ) { fraction in
+                if isPlaying {
+                    audio.seek(to: fraction)            // live scrub
+                } else {
+                    store.setPosition(id: message.id, fraction: fraction, duration: totalSeconds)
                 }
-                .frame(height: 28)
-
-                Text(formatDuration(isPlaying ? audio.currentSeconds : totalSeconds))
-                    .font(.caption2)
-                    .monospacedDigit()
             }
 
             if isPlaying {
@@ -1401,10 +1504,6 @@ struct VoiceMessageBubble: View {
         }
     }
 
-    private func formatDuration(_ seconds: Int) -> String {
-        String(format: "%d:%02d", seconds / 60, seconds % 60)
-    }
-
     private func transcribe() async {
         isTranscribing = true
         defer { isTranscribing = false }
@@ -1416,7 +1515,7 @@ struct VoiceMessageBubble: View {
 
         guard let urlStr = message.mediaUrl, let remoteURL = URL(string: urlStr) else { return }
 
-        guard let (tmpURL, _) = try? await URLSession.shared.download(from: remoteURL) else { return }
+        guard let (tmpURL, _) = try? await URLSession.shared.download(from: await MediaLinks.shared.usable(remoteURL)) else { return }
         let m4aURL = tmpURL.deletingPathExtension().appendingPathExtension("m4a")
         try? FileManager.default.moveItem(at: tmpURL, to: m4aURL)
         defer { try? FileManager.default.removeItem(at: m4aURL) }

@@ -17,7 +17,11 @@ final class SendLogTests: XCTestCase {
         // A fresh install has no Application Support folder until something creates it; the log
         // used to fail to save there, silently, so Feedback reports carried nothing.
         let folder = SendLog.fileURL.deletingLastPathComponent()
-        try? FileManager.default.removeItem(at: folder)
+        // These tests run inside the app, which writes to this folder too and can put it back in the
+        // moment before the check (#307): take it away until it's gone.
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: folder.path) {
+            try? FileManager.default.removeItem(at: folder)
+        }
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
 
         let marker = "unit-test fresh-install \(UUID().uuidString.prefix(6))"

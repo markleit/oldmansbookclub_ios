@@ -115,4 +115,14 @@ jobs:
       # @AppStorage key (hasAcceptedEULA_v2) — when it didn't, a fresh CI VM failed every hermetic
       # test with "the app made no request to the stub" (fixed 2026-09-12).
       - name: Run hermetic UI tests, part ${{ matrix.shard }}
+        env:
+          OMBC_RESULTS_DIR: ${{ runner.temp }}
         run: ./scripts/regression.sh --only hermetic-${{ matrix.shard }} --products build/ci
+      # Screenshots and steps of what failed, which the log doesn't have. Test data only.
+      - name: Keep the results of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-ui-${{ matrix.shard }}-results
+          path: ${{ runner.temp }}/ombc-results.*
+          retention-days: 7

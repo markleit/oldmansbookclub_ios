@@ -1181,7 +1181,7 @@ final class SendEngineTests: XCTestCase {
             let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
             FileManager.default.createFile(atPath: out.path, contents: nil)
             let handle = try? FileHandle(forWritingTo: out)
-            try? handle?.truncate(atOffset: UInt64(SendItem.maxVideoBytes) + 1)   // sparse: no real 100 MB
+            try? handle?.truncate(atOffset: UInt64(SendItem.maxVideoBytes) + 1)   // sparse: takes no real space
             try? handle?.close()
             return .compressed(out)
         }
@@ -1189,7 +1189,7 @@ final class SendEngineTests: XCTestCase {
         let item = try queueVideo(engine)
         await settle()
 
-        XCTAssertEqual(engine.displayState(of: try XCTUnwrap(engine.items.first)), .refused("Video is too large (max 100 MB)."))
+        XCTAssertEqual(engine.displayState(of: try XCTUnwrap(engine.items.first)), .refused("Video is too large (max 200 MB)."))
         XCTAssertEqual(transport.reservations.count, 0, "nothing reserved or uploaded")
         XCTAssertEqual(engine.items.first?.id, item.id)
     }

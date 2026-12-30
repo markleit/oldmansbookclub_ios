@@ -237,6 +237,28 @@ class HermeticTestCase: XCTestCase {
 
 /// CI shard 1 (#204 C1): library, chat rendering, a text send, emoji, Saved Messages, speed, Edit Book.
 final class HermeticChatUITests: HermeticTestCase {
+    // #299 — the app freezes and is killed; the next launch reports where it froze.
+    func test299AFreezeThatKillsTheAppIsReportedOnTheNextLaunch() throws {
+        launch(extraArguments: ["-uiTestFreezeOn", "Profile"])
+        XCTAssertTrue(app.tabBars.buttons["Profile"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["Profile"].tap()
+        Thread.sleep(forTimeInterval: 12)   // 4 s until it freezes, 3 s to notice; don't touch it meanwhile
+        app.terminate()
+
+        launch(freshState: false)
+        var reports: [[String: Any]] = []
+        let deadline = Date().addingTimeInterval(15)
+        while reports.isEmpty, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.5)
+            let data = try controlRequest(path: "/_stub/diagnostics", method: "GET")
+            reports = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+        }
+        XCTAssertEqual(reports.count, 1, "the freeze wasn't reported")
+        let summary = reports.first?["summary"] as? String ?? ""
+        XCTAssertTrue(summary.hasPrefix("App froze on Profile for") && summary.hasSuffix("and was closed"), summary)
+        XCTAssertEqual(reports.first?["kind"] as? String, "hang")
+    }
+
     func testTheLibraryRendersBothStatusGroups() throws {
         launch()
 
@@ -292,6 +314,23 @@ final class HermeticChatUITests: HermeticTestCase {
         let oldest = app.staticTexts["message 0"]
         XCTAssertTrue(oldest.waitForExistence(timeout: 5) && oldest.isHittable, "the pill didn't go to the oldest unread")
         XCTAssertTrue(waitForDisappearance(pill, timeout: 5), "the pill stays once nothing unread is above")
+    }
+
+    // The pill used to stop short of the message when tall ones (photos) sat just below it: the chat
+    // guesses the height of messages it hasn't drawn. The pill then went away with nothing to show.
+    func testTheUnreadPillLandsOnTheMessageAboveTallPhotos() throws {
+        func at(_ s: Int) -> String { String(format: "2026-09-01T12:%02d:%02d.000Z", s / 60, s % 60) }
+        let old: [[String: Any]] = [["type": "Voice", "sent_at": at(0)]] + (1..<5).map { ["type": "Photo", "sent_at": at($0)] }
+        try setMessages(old + (5..<75).map { ["body": "message \($0)", "sent_at": at($0 * 10)] })
+        launch()
+        openCurrentBook()
+        XCTAssertTrue(app.staticTexts["message 74"].waitForExistence(timeout: 10))
+        let pill = app.buttons["newMessageAboveChip"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        pill.tap()
+        let play = app.buttons.matching(identifier: "voicePlayButton").firstMatch
+        let onScreen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: play)
+        XCTAssertEqual(XCTWaiter().wait(for: [onScreen], timeout: 15), .completed, "it stopped short: \(play.exists ? "\(play.frame)" : "not drawn")")
     }
 
     // #275 (O6) — voice is unread until heard, like the library number: skipped on one visit, it's
@@ -360,6 +399,31 @@ final class HermeticChatUITests: HermeticTestCase {
         XCTAssertTrue(app.buttons["🍕"].waitForExistence(timeout: 5), "switching category did not change the grid")
         app.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(waitForDisappearance(app.buttons["🍕"]), "the picker never dismissed")
+    }
+
+    // #264 — "I mean guy!": on from the hold menu, off the same way, sent as its words.
+    func test264TheIMeanGuyStickerGoesOnAMessageAndComesOffAgain() throws {
+        launch()
+        openCurrentBook()
+        let message = app.staticTexts["First seeded message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        let onMessage = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'I mean guy!' AND identifier != 'quickReaction.sticker'")).firstMatch
+        XCTAssertFalse(onMessage.exists)
+
+        func tapSticker() {
+            message.press(forDuration: 0.6)
+            let sticker = app.buttons["quickReaction.sticker"]
+            XCTAssertTrue(sticker.waitForExistence(timeout: 5), "the hold menu has no sticker")
+            XCTAssertTrue(sticker.isHittable)
+            sticker.tap()
+        }
+        tapSticker()
+        XCTAssertTrue(onMessage.waitForExistence(timeout: 5), "the sticker isn't on the message")
+        tapSticker()
+        XCTAssertTrue(waitForDisappearance(onMessage), "a second tap didn't take it off")
+
+        let sent = try requestedPaths().filter { $0.hasSuffix("/reactions") }.map { $0.prefix { $0 != " " } }
+        XCTAssertEqual(sent, ["POST", "DELETE"])
     }
 
     func testSkinTonesArePressAndHoldAndRememberedPerEmoji() throws {
@@ -666,6 +730,107 @@ final class HermeticChatUITests: HermeticTestCase {
 
 /// CI shard 2 (#204 C1): the photo viewer, Save to Photos, sharing, swiping, multi-photo sends.
 final class HermeticMediaUITests: HermeticTestCase {
+    // MARK: - #300: media links that expired in the saved chat
+
+    /// A long chat with a photo and an unheard voice message at the very top, below the newest page.
+    /// Opened once while links are handed out already expired, so the phone's saved chat holds dead
+    /// links for both — and no saved copy of either file. Then relaunched with links working again.
+    private func reopenAChatWhoseOldLinksExpired(linksWorkAgain: Bool) throws {
+        func seconds(_ s: Int) -> String { String(format: "2026-09-01T12:%02d:%02d.000Z", s / 60, s % 60) }
+        let old: [[String: Any]] = [["type": "Voice", "sent_at": seconds(0)], ["type": "Photo", "sent_at": seconds(1)]]
+        try setMessages(old + (2..<70).map { ["body": "message \($0)", "sent_at": seconds($0 * 10)] })
+        try setLinkLifetime(0)
+        launch()
+        openCurrentBook()
+        goToTheOldVoiceMessage()   // pages it in, so it's saved
+        app.terminate()
+
+        if linksWorkAgain { try setLinkLifetime(3600) }
+        launch(freshState: false)
+        openCurrentBook()
+        goToTheOldVoiceMessage()
+    }
+
+    private func goToTheOldVoiceMessage() {
+        XCTAssertTrue(app.staticTexts["message 69"].waitForExistence(timeout: 10))
+        let pill = app.buttons["newMessageAboveChip"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "no pill for the unheard voice message")
+        pill.tap()
+        let play = app.buttons.matching(identifier: "voicePlayButton").firstMatch
+        // It exists as soon as its page loads, while the chat is still scrolling to it.
+        let onScreen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: play)
+        XCTAssertEqual(XCTWaiter().wait(for: [onScreen], timeout: 30), .completed, "the old voice message isn't on screen")
+    }
+
+    private func setLinkLifetime(_ seconds: Int) throws {
+        try controlRequest(path: "/_stub/link-lifetime", method: "POST", jsonBody: ["seconds": seconds])
+    }
+
+    private func mediaStatuses(_ file: String) throws -> [Int] {
+        let data = try controlRequest(path: "/_stub/media-requests", method: "GET")
+        let all = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+        return all.filter { $0["file"] as? String == file }.compactMap { $0["status"] as? Int }
+    }
+
+    private func waitForMedia(_ file: String, timeout: TimeInterval = 15) throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if try mediaStatuses(file).contains(200) { return true }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
+    }
+
+    func test300AnOldVoiceMessageAndPhotoStillLoadAfterTheirSavedLinksExpired() throws {
+        try reopenAChatWhoseOldLinksExpired(linksWorkAgain: true)
+
+        XCTAssertTrue(try waitForMedia("m1/photo.png"), "the old photo never loaded")
+        app.buttons.matching(identifier: "voicePlayButton").firstMatch.tap()
+        XCTAssertTrue(try waitForMedia("m0/voice.m4a"), "the old voice message never loaded")
+        XCTAssertFalse(app.staticTexts[Self.playbackFailure].exists)
+    }
+
+    private static let playbackFailure = "Couldn't play this voice message. Check your connection and try again."
+
+    func test300AVoiceMessageThatCannotBePlayedSaysSo() throws {
+        try reopenAChatWhoseOldLinksExpired(linksWorkAgain: false)
+
+        app.buttons.matching(identifier: "voicePlayButton").firstMatch.tap()
+        XCTAssertTrue(app.staticTexts[Self.playbackFailure].waitForExistence(timeout: 15), "it failed in silence")
+        XCTAssertFalse(try mediaStatuses("m0/voice.m4a").contains(200))
+        // Links that stay dead must not be asked for over and over.
+        let asked = try requestedPaths().filter { $0.contains("/messages?") }.count
+        XCTAssertLessThan(asked, 20, "it kept asking for fresh links")
+    }
+
+    // #9 — only the playing message follows the clock: its time still moves, can be dragged and stops.
+    func test9ThePlayingVoiceMessageShowsItsTimeMovingAndCanBeScrubbed() throws {
+        try setMessages([["type": "Voice"], ["type": "Voice"], ["type": "Voice"]])   // 30 s each
+        launch()
+        openCurrentBook()
+        let play = app.buttons.matching(identifier: "voicePlayButton")
+        XCTAssertTrue(play.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(play.count, 3)
+        let elapsed = app.staticTexts["voiceElapsed"], lengths = app.staticTexts.matching(identifier: "voiceLength")
+        XCTAssertFalse(elapsed.exists)
+
+        play.element(boundBy: 1).tap()
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 5), "nothing shows it's playing")
+        let moving = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label >= '0:02' AND label < '0:20'"), object: elapsed)
+        XCTAssertEqual(XCTWaiter().wait(for: [moving], timeout: 12), .completed, "the time isn't moving: \(elapsed.label)")
+        XCTAssertEqual(lengths.allElementsBoundByIndex.map(\.label), ["0:30", "0:30"], "the others keep showing their length")
+
+        // Drag along the bar, which is just above the time.
+        let from = elapsed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: -18))
+        from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: 70, dy: 0)))
+        let jumped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label >= '0:10'"), object: elapsed)
+        XCTAssertEqual(XCTWaiter().wait(for: [jumped], timeout: 5), .completed, "dragging didn't move it: \(elapsed.label)")
+
+        play.element(boundBy: 1).tap()   // pause
+        XCTAssertTrue(waitForDisappearance(elapsed), "it didn't stop")
+        XCTAssertEqual(lengths.count, 3)
+    }
+
     /// The bug (#191): once zoomed, the photo couldn't be dragged, so its sides were unreachable.
     /// The viewer reports the visible horizontal slice of the photo ("visible=0.00-1.00" is the
     /// whole width), so this proves a zoomed photo pans all the way to each edge.

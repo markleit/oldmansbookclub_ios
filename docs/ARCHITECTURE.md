@@ -123,7 +123,7 @@ preset list and the `.dev`-app isolation this enables.
 | `NotificationsController` | `/notifications` | APNs device token registration |
 | `AdminController` | `/admin` | Join requests, member management, reports, user deletion |
 | `FeedbackController` | `/feedback` | In-app feedback → GitHub issues (admin-only) |
-| `DiagnosticsController` | `/diagnostics` | MetricKit crash/hang reports → deduped GitHub issues (#100) |
+| `DiagnosticsController` | `/diagnostics` | MetricKit crash/hang reports (#100) and the app's own freeze reports (`FreezeWatch`, #299) → deduped GitHub issues |
 
 ### Services
 

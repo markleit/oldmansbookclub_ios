@@ -61,6 +61,7 @@ public class DiagnosticsController(GitHubService github) : ControllerBase
 
         var payload = (req.PayloadJson ?? "").Trim();
         var innermost = InnermostFrames(payload);
+        payload = Compact(payload);
         if (payload.Length > MaxPayloadChars) payload = payload[..MaxPayloadChars] + "\n…(truncated)…";
 
         var body =
@@ -91,6 +92,34 @@ public class DiagnosticsController(GitHubService github) : ControllerBase
             return StatusCode(StatusCodes.Status502BadGateway, "Could not file the diagnostic on GitHub.");
 
         return Ok(new { deduped = false, issue = issue.Number, url = issue.HtmlUrl });
+    }
+
+    // The payload without its indentation, and with the call stacks last. MetricKit indents every nested
+    // frame a little further, so most of a deep stack is spaces: #299 and #301 were cut at 50,000
+    // characters with the termination reason and the other threads still to come. Unparseable → as is.
+    private static string Compact(string payloadJson)
+    {
+        if (payloadJson.Length == 0) return payloadJson;
+        try
+        {
+            using var doc = JsonDocument.Parse(payloadJson, new JsonDocumentOptions { MaxDepth = 2048 });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return payloadJson;
+            using var buffer = new MemoryStream();
+            // Relaxed: this goes into a Markdown code block on GitHub, not into HTML.
+            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+                { MaxDepth = 2048, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            {
+                writer.WriteStartObject();
+                foreach (var property in doc.RootElement.EnumerateObject().OrderBy(p => p.NameEquals("callStackTree")))
+                    property.WriteTo(writer);
+                writer.WriteEndObject();
+            }
+            return Encoding.UTF8.GetString(buffer.ToArray());
+        }
+        catch (JsonException)
+        {
+            return payloadJson;
+        }
     }
 
     // MetricKit's callStackTree: callStacks[] (one per thread; `threadAttributed` marks the one
