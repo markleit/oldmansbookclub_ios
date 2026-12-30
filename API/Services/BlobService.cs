@@ -18,6 +18,17 @@ public class BlobService
 
     private UserDelegationKey? _cachedKey;
     private DateTimeOffset _cachedKeyExpiry;
+
+    // #300 — a read link can't outlive the key that signed it, so how long a key is reused is how
+    // much shorter than a week a link can be. The key used to be reused until an hour before it
+    // expired, and links signed near the end lasted hours, or minutes. Renewed daily, every link
+    // lasts at least 5 days 23 hours (7 days, less a day of reuse and GenerateFreshReadUrl's hour).
+    private static readonly TimeSpan ReadKeyLifetime = TimeSpan.FromDays(7);
+    private static readonly TimeSpan ReadKeyReuse = TimeSpan.FromDays(1);
+
+    private readonly TimeProvider _time;
+
+    private bool ReadKeyIsFresh => _cachedKeyExpiry - _time.GetUtcNow() > ReadKeyLifetime - ReadKeyReuse;
     private readonly SemaphoreSlim _keySemaphore = new(1, 1);
 
     // Dev and prod are two separate real Azure Storage accounts (not Azurite — SAS generation
@@ -26,8 +37,9 @@ public class BlobService
     // NOTE: `oldmansbookclubdev` needs "Storage Blob Data Contributor" + "Storage Blob Delegator"
     // granted to whichever identity runs locally (DefaultAzureCredential falls back to your `az
     // login` session outside Azure) — without those roles, GetUserDelegationKeyAsync 403s.
-    public BlobService(IHostEnvironment env)
+    public BlobService(IHostEnvironment env, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         var accountUri = env.IsDevelopment()
             ? "https://oldmansbookclubdev.blob.core.windows.net"
             : "https://oldmansbookclubstore.blob.core.windows.net";
@@ -170,26 +182,34 @@ public class BlobService
         return url;
     }
 
-    // Returns a cached delegation key valid for 7 days. Refreshes only when within 1 hour of expiry.
+    // Returns a delegation key valid for 7 days when fetched, reused for a day (see ReadKeyReuse).
+    // If Azure won't give a new one, the old key is still good for days: keep using it.
     // Thread-safe via SemaphoreSlim — safe because BlobService is registered as Singleton.
     public virtual async Task<(UserDelegationKey Key, DateTimeOffset ExpiresOn)> GetReadDelegationKeyAsync()
     {
-        if (_cachedKey != null && _cachedKeyExpiry > DateTimeOffset.UtcNow.AddHours(1))
+        if (_cachedKey != null && ReadKeyIsFresh)
             return (_cachedKey, _cachedKeyExpiry);
 
         await _keySemaphore.WaitAsync();
         try
         {
-            if (_cachedKey != null && _cachedKeyExpiry > DateTimeOffset.UtcNow.AddHours(1))
+            if (_cachedKey != null && ReadKeyIsFresh)
                 return (_cachedKey, _cachedKeyExpiry);
 
-            var startsOn = DateTimeOffset.UtcNow.AddMinutes(-5);
-            var expiresOn = DateTimeOffset.UtcNow.AddDays(7);
+            var startsOn = _time.GetUtcNow().AddMinutes(-5);
+            var expiresOn = _time.GetUtcNow().Add(ReadKeyLifetime);
             // 12.29 replaced the (startsOn, expiresOn) overload with an options object. StartsOn is
             // optional there (null = start immediately); we set it explicitly to keep the same
             // 5-minute clock-skew allowance the previous call had.
-            var key = await _client.GetUserDelegationKeyAsync(
-                new BlobGetUserDelegationKeyOptions(expiresOn) { StartsOn = startsOn });
+            UserDelegationKey key;
+            try
+            {
+                key = await RequestReadKeyAsync(startsOn, expiresOn);
+            }
+            catch (Exception) when (_cachedKey != null && _cachedKeyExpiry > _time.GetUtcNow().AddHours(2))
+            {
+                return (_cachedKey, _cachedKeyExpiry);
+            }
             _cachedKey = key;
             _cachedKeyExpiry = expiresOn;
             return (key, expiresOn);
@@ -199,6 +219,10 @@ public class BlobService
             _keySemaphore.Release();
         }
     }
+
+    // The call to Azure itself, apart so a test can stand in for it.
+    protected virtual async Task<UserDelegationKey> RequestReadKeyAsync(DateTimeOffset startsOn, DateTimeOffset expiresOn) =>
+        await _client.GetUserDelegationKeyAsync(new BlobGetUserDelegationKeyOptions(expiresOn) { StartsOn = startsOn });
 
     // Synchronous — strips any existing SAS query params, generates a fresh read SAS.
     // Handles both old DB rows (SAS URL) and new rows (plain URL).
@@ -243,7 +267,7 @@ public class BlobService
             BlobContainerName = containerName,
             BlobName = blobName,
             Resource = "b",
-            StartsOn = DateTimeOffset.UtcNow.AddMinutes(-5),
+            StartsOn = _time.GetUtcNow().AddMinutes(-5),
             ExpiresOn = keyExpiresOn.AddHours(-1)
         };
         sasBuilder.SetPermissions(BlobSasPermissions.Read);
