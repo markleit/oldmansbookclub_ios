@@ -58,11 +58,9 @@ struct BookDetailView: View {
     var body: some View {
         let _ = Redraws.note("BookDetailView")
         VStack(spacing: 0) {
-            if viewModel.isOffline {
-                // #286: "server", not "offline" — the phone's network may be fine.
-                let banner = viewModel.messages.isEmpty
-                    ? "Can't reach the server — messages will show when it's back"
-                    : "Can't reach the server — showing saved messages"
+            // "No connection" the moment the phone has none (#20); "Can't reach the server" when a load
+            // failed and the phone's network may be fine (#286).
+            if let banner = viewModel.connectionMessage {
                 Label(banner, systemImage: "wifi.slash")
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(banner)   // not the icon's "Wi-Fi Off"
@@ -74,7 +72,7 @@ struct BookDetailView: View {
                     .background(Color(.systemGray6))
             }
 
-            if viewModel.isLoadingMessages {
+            if viewModel.isLoadingMessages && !viewModel.noConnection {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewModel.visibleMessages.isEmpty {
                 // #189: visibleMessages, not messages — `messages` holds only what the server has
@@ -82,7 +80,7 @@ struct BookDetailView: View {
                 // with the server unreachable) sat hidden behind this text until it was confirmed.
                 // #286: and when nothing could be loaded, don't claim there's no discussion — the
                 // banner above says why it's empty.
-                if viewModel.isOffline {
+                if viewModel.connectionMessage != nil {
                     Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     Text("No discussion yet. Start the conversation!")

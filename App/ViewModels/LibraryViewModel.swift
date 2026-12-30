@@ -1,5 +1,5 @@
+import Combine
 import Foundation
-import Network
 
 @MainActor
 final class LibraryViewModel: ObservableObject {
@@ -8,8 +8,12 @@ final class LibraryViewModel: ObservableObject {
     @Published var clubName: String? = TokenStore.shared.clubName
     @Published var myClubs: [Club] = []
     @Published var isLoading = false
+    /// The last load failed. Stays until one works: the tries in between are silent.
     @Published var isOffline = false
-    @Published var errorMessage: String?
+    @Published private(set) var noConnection = Connectivity.shared.noConnection
+    var connectionMessage: String? {
+        ConnectionMessage.library(noConnection: noConnection, loadFailed: isOffline, hasBooks: !books.isEmpty)
+    }
     @Published var imageRefreshToken = UUID()
 
     var currentReads: [Book] { books.filter { $0.clubId == clubId && $0.status == .current } }
@@ -28,7 +32,9 @@ final class LibraryViewModel: ObservableObject {
     private static let decoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }()
     private static let encoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e }()
 
-    private var networkMonitor: NWPathMonitor?
+    private let retry = LoadRetry()
+    private var connectivity: Set<AnyCancellable> = []
+    private var loadsRunning = 0
 
     // Foreground/appear fire load() often (every scenePhase == .active, tab switches).
     // Skip a network refetch if we just did one, so quick app-switches don't churn the
@@ -53,15 +59,18 @@ final class LibraryViewModel: ObservableObject {
         UserDefaults.standard.set(data, forKey: Self.cacheKey)
     }
 
-    func load(force: Bool = false) async {
+    /// `quietly`: a try the app makes by itself. What's on screen stays as it is until it works.
+    func load(force: Bool = false, quietly: Bool = false) async {
+        watchConnectivityIfNeeded()
         if !force, let last = lastLoadedAt, Date().timeIntervalSince(last) < minReloadInterval {
             return
         }
+        loadsRunning += 1
+        defer { loadsRunning -= 1 }
         // Every @Published write here re-renders LibraryView; a re-render mid-refresh cancels
         // the .refreshable Task (→ -999 → blank/flicker). So only write when the value actually
         // changes — a refresh where nothing changed must produce zero re-renders until the end.
         if books.isEmpty { loadCache() }
-        if isOffline { isOffline = false }
 
         // Drain the outbox on every load attempt (#119), BEFORE the fetches and in its own task.
         // Not on the success path: a .refreshable can be cancelled mid-flight (#91), which
@@ -70,9 +79,8 @@ final class LibraryViewModel: ObservableObject {
         // An unstructured Task doesn't inherit the refresh's cancellation, so it survives it.
         // Costs nothing when the outbox is empty, and fails harmlessly when there's no network.
         Task { await ReceiptQueue.shared.flush() }
-        let wantLoading = books.isEmpty
+        let wantLoading = books.isEmpty && !quietly
         if isLoading != wantLoading { isLoading = wantLoading }
-        if errorMessage != nil { errorMessage = nil }
 
         // Only trust an authoritative clubs list to (re)select the active club. A *failed*
         // fetch must NOT be read as "you have no clubs" — doing so wiped clubId to nil and
@@ -86,10 +94,8 @@ final class LibraryViewModel: ObservableObject {
             isLoading = false
             return
         } catch {
-            // Keep the current club + cached books; surface offline/error instead of blanking.
-            if books.isEmpty { errorMessage = "Unable to load. Check your connection." }
-            else { isOffline = true }
-            isLoading = false
+            // Keep the current club + cached books, and say so instead of blanking.
+            loadFailed()
             return
         }
         if myClubs.map({ "\($0.id)|\($0.name)" }) != clubs.map({ "\($0.id)|\($0.name)" }) {
@@ -107,6 +113,7 @@ final class LibraryViewModel: ObservableObject {
         if clubName != newClubName { clubName = newClubName }
 
         guard clubId != nil else {
+            loadWorked()
             isLoading = false
             return
         }
@@ -120,6 +127,7 @@ final class LibraryViewModel: ObservableObject {
                 saveCache(fetched)
             }
             lastLoadedAt = Date()
+            loadWorked()
             // Only bust cover-image caches when a cover actually changed — bumping the
             // token unconditionally re-renders every cover on each foreground (the visible
             // "flicker"), even when nothing changed.
@@ -134,28 +142,36 @@ final class LibraryViewModel: ObservableObject {
             isLoading = false
             return
         } catch {
-            if books.isEmpty {
-                errorMessage = "Unable to load books. Check your connection."
-            } else {
-                isOffline = true
-            }
+            loadFailed()
         }
         isLoading = false
-        startNetworkMonitorIfNeeded()
     }
 
-    private func startNetworkMonitorIfNeeded() {
-        guard networkMonitor == nil else { return }
-        let monitor = NWPathMonitor()
-        networkMonitor = monitor
-        let prevStatus = NetPathStatusBox()
-        monitor.pathUpdateHandler = { [weak self] path in
-            let wasOffline = prevStatus.value.map { $0 != .satisfied } ?? false
-            prevStatus.value = path.status
-            guard wasOffline, path.status == .satisfied else { return }
-            Task { await self?.load(force: true) }
+    private func loadWorked() {
+        if isOffline { isOffline = false }
+        retry.succeeded()
+    }
+
+    private func loadFailed() {
+        if !isOffline { isOffline = true }
+        isLoading = false
+        retry.failed { [weak self] in
+            // One already on its way will do; if it fails it asks again.
+            guard let self, self.loadsRunning == 0 else { return }
+            await self.load(force: true, quietly: true)
         }
-        monitor.start(queue: DispatchQueue(label: "library-net-monitor"))
+    }
+
+    /// From the first load, whatever becomes of it: this used to start only after one had worked, so a
+    /// library opened with no signal never noticed it coming back (#121).
+    private func watchConnectivityIfNeeded() {
+        guard connectivity.isEmpty else { return }
+        Connectivity.shared.$noConnection
+            .sink { [weak self] in if self?.noConnection != $0 { self?.noConnection = $0 } }
+            .store(in: &connectivity)
+        Connectivity.shared.cameBack
+            .sink { [weak self] in Task { @MainActor in await self?.load(force: true, quietly: true) } }
+            .store(in: &connectivity)
     }
 
     func bookCreated(_ book: Book) {
@@ -266,11 +282,4 @@ extension Error {
     var isCancellation: Bool {
         self is CancellationError || (self as? URLError)?.code == .cancelled
     }
-}
-
-/// Reference holder for the previous network status. NWPathMonitor serializes
-/// its handler on a single queue, so unsynchronized access to `value` is safe;
-/// the box lets the @Sendable handler mutate state without capturing a `var`.
-private final class NetPathStatusBox: @unchecked Sendable {
-    var value: NWPath.Status?
 }
