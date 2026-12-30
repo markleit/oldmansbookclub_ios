@@ -39,6 +39,16 @@ public class AuthController(
         if (demoPassphrase is null || request.Passphrase != demoPassphrase)
             return Unauthorized();
 
+        // The demo account belongs to one club, the test club named in Demo:ClubName. It used to join
+        // every club, which put real members' messages in front of whoever signed in with it. No name
+        // set, or not exactly one club by that name → no demo login, rather than a guess.
+        var demoClubName = config["Demo:ClubName"];
+        var demoClubs = string.IsNullOrWhiteSpace(demoClubName) ? []
+            : await db.Clubs.Where(c => c.Name == demoClubName).Select(c => c.Id).Take(2).ToListAsync();
+        if (demoClubs.Count != 1)
+            return Unauthorized();
+        var demoClubId = demoClubs[0];
+
         const string reviewerSubject = "apple_reviewer";
         var user = await db.Users.FirstOrDefaultAsync(u => u.AppleSubject == reviewerSubject);
         if (user is null)
@@ -55,16 +65,12 @@ public class AuthController(
             await db.SaveChangesAsync();
         }
 
-        var existingClubIds = await db.Memberships
-            .Where(m => m.UserId == user.Id)
-            .Select(m => m.ClubId)
-            .ToHashSetAsync();
-        var allClubIds = await db.Clubs.Select(c => c.Id).ToListAsync();
-        var missing = allClubIds.Where(id => !existingClubIds.Contains(id)).ToList();
-        foreach (var clubId in missing)
-            db.Memberships.Add(new Membership { UserId = user.Id, ClubId = clubId, IsClubAdmin = false });
-        if (missing.Count > 0)
-            await db.SaveChangesAsync();
+        // In the test club, and out of any other an earlier version put it in.
+        var memberships = await db.Memberships.Where(m => m.UserId == user.Id).ToListAsync();
+        db.Memberships.RemoveRange(memberships.Where(m => m.ClubId != demoClubId));
+        if (memberships.All(m => m.ClubId != demoClubId))
+            db.Memberships.Add(new Membership { UserId = user.Id, ClubId = demoClubId, IsClubAdmin = false });
+        await db.SaveChangesAsync();
 
         return Ok(await BuildAuthResponse(user));
     }
@@ -370,7 +376,9 @@ public class AuthController(
             GenerateSendToken(existing.User, existing.Id)));
     }
 
-    [Authorize]
+    // No [Authorize]: the refresh token in the body is what's being ended, and holding it is proof
+    // enough. The app clears its tokens as it signs out, so this arrives without an access token (or
+    // with an expired one), and requiring one meant signing out never ended the session.
     [HttpPost("logout")]
     public async Task<IActionResult> Logout([FromBody] RefreshTokenRequest request)
     {

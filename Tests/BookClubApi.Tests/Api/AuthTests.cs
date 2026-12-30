@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using BookClubApi.Models;
 using BookClubApi.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
@@ -120,7 +121,7 @@ public class AuthTests(TestAppFixture fixture) : IntegrationTestBase(fixture)
     {
         // App Review signs in with this. Granting it admin would hand a reviewer the ability to
         // delete real members' accounts.
-        await CreateClubAsync();
+        await CreateClubAsync(ApiFactory.DemoClubName);
 
         var response = await App.CreateClient().PostAsync("/auth/demo-login", JsonBody(new { passphrase = ApiFactory.DemoPassphrase }));
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
@@ -132,18 +133,63 @@ public class AuthTests(TestAppFixture fixture) : IntegrationTestBase(fixture)
         Assert.Equal(1, await db.Memberships.CountAsync(m => m.UserId == reviewer.Id));
     }
 
-    [Fact]
-    public async Task Demo_login_joins_the_reviewer_to_any_club_added_since_their_last_visit()
-    {
-        await CreateClubAsync("First Club");
-        await App.CreateClient().PostAsync("/auth/demo-login", JsonBody(new { passphrase = ApiFactory.DemoPassphrase }));
+    private Task<HttpResponseMessage> DemoLoginAsync() =>
+        App.CreateClient().PostAsync("/auth/demo-login", JsonBody(new { passphrase = ApiFactory.DemoPassphrase }));
 
-        await CreateClubAsync("Second Club");
-        await App.CreateClient().PostAsync("/auth/demo-login", JsonBody(new { passphrase = ApiFactory.DemoPassphrase }));
+    /// The reviewer sees the test club and nothing of the real ones.
+    [Fact]
+    public async Task Demo_login_opens_the_test_club_only()
+    {
+        var real = await CreateClubAsync("Real Club");
+        var demo = await CreateClubAsync(ApiFactory.DemoClubName);
+        var realBook = await CreateBookAsync(real.Id, "Real book");
+        var demoBook = await CreateBookAsync(demo.Id, "Demo book");
+
+        var response = await DemoLoginAsync();
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+
+        var client = App.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("access_token").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/books/{demoBook.Id}/messages")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/books/{realBook.Id}/messages")).StatusCode);
+    }
+
+    /// Earlier versions joined it to every club; the next demo login takes it out again.
+    [Fact]
+    public async Task Demo_login_leaves_the_clubs_it_was_in_before()
+    {
+        var real = await CreateClubAsync("Real Club");
+        var demo = await CreateClubAsync(ApiFactory.DemoClubName);
+        await DemoLoginAsync();
+        await using (var db = App.NewDbContext())
+        {
+            var reviewer = await db.Users.SingleAsync(u => u.AppleSubject == "apple_reviewer");
+            db.Memberships.Add(new Membership { UserId = reviewer.Id, ClubId = real.Id });
+            await db.SaveChangesAsync();
+        }
+
+        await DemoLoginAsync();
+
+        await using (var db = App.NewDbContext())
+        {
+            var reviewer = await db.Users.SingleAsync(u => u.AppleSubject == "apple_reviewer");
+            Assert.Equal([demo.Id], await db.Memberships.Where(m => m.UserId == reviewer.Id).Select(m => m.ClubId).ToListAsync());
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task Demo_login_is_refused_unless_exactly_one_club_has_the_test_clubs_name(int clubs)
+    {
+        await CreateClubAsync("Real Club");
+        for (var i = 0; i < clubs; i++) await CreateClubAsync(ApiFactory.DemoClubName);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await DemoLoginAsync()).StatusCode);
 
         await using var db = App.NewDbContext();
-        var reviewer = await db.Users.SingleAsync(u => u.AppleSubject == "apple_reviewer");
-        Assert.Equal(2, await db.Memberships.CountAsync(m => m.UserId == reviewer.Id));
+        Assert.Empty(await db.Memberships.ToListAsync());
     }
 
     // ---- refresh tokens ----------------------------------------------------------------------
@@ -225,6 +271,37 @@ public class AuthTests(TestAppFixture fixture) : IntegrationTestBase(fixture)
 
         var afterLogout = await App.CreateClient().PostAsync("/auth/refresh", JsonBody(new { refresh_token = refresh }));
         Assert.Equal(HttpStatusCode.Unauthorized, afterLogout.StatusCode);
+    }
+
+    /// What the app really sends: it clears its tokens as it signs out, so the request goes out with
+    /// no access token (or an expired one). The server refused it, and the session lived on.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not.a.token")]
+    public async Task Signing_out_ends_the_session_without_an_access_token(string? bearer)
+    {
+        var (_, refresh) = await SignInAsync();
+        var client = App.CreateClient();
+        if (bearer is not null) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+
+        var logout = await client.PostAsync("/auth/logout", JsonBody(new { refresh_token = refresh }));
+
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        var after = await App.CreateClient().PostAsync("/auth/refresh", JsonBody(new { refresh_token = refresh }));
+        Assert.Equal(HttpStatusCode.Unauthorized, after.StatusCode);
+    }
+
+    /// Without an access token, it must not become a way to end someone else's session.
+    [Fact]
+    public async Task Signing_out_with_an_unknown_refresh_token_ends_nothing()
+    {
+        var (_, refresh) = await SignInAsync();
+
+        var logout = await App.CreateClient().PostAsync("/auth/logout", JsonBody(new { refresh_token = "made-up" }));
+
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        var after = await App.CreateClient().PostAsync("/auth/refresh", JsonBody(new { refresh_token = refresh }));
+        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
     }
 
     [Fact]
