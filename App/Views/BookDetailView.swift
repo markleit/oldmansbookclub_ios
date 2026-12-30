@@ -635,10 +635,10 @@ struct MessageRow: View {
                         replyChip(parentId: parentId)
                     }
                     messageBubble
-                        .overlay(alignment: isMe ? .topLeading : .topTrailing) {
+                        .overlay {
                             // iMessage-style: reaction badge overlaps the bubble's outer top
                             // corner (top-right for received, top-left for your own).
-                            reactionPills.offset(x: isMe ? -6 : 6, y: -12)
+                            ReactionPlacement(onLeft: isMe) { reactionPills }
                         }
                     Text(formatMessageDate(message.sentAt))
                         .font(.caption2)
@@ -724,7 +724,8 @@ struct MessageRow: View {
                     .accessibilityIdentifier("addEmojiReactionButton")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                stickerButton
                 Divider()
             }
             actionMenuButtons
@@ -736,6 +737,28 @@ struct MessageRow: View {
         } else {
             menu
         }
+    }
+
+    // #264 — on its own line: the row above is as wide as a small phone allows.
+    private var stickerButton: some View {
+        let sticker = ReactionSticker.iMeanGuy
+        return Button {
+            showReactMenu = false
+            viewModel.toggleReaction(sticker, on: message)
+        } label: {
+            ReactionGlyph(reaction: sticker, size: 22)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    message.myReactionEmoji == sticker ? Color.accentColor.opacity(0.25) : Color.clear,
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(sticker)
+        .accessibilityIdentifier("quickReaction.sticker")
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -929,7 +952,7 @@ struct MessageRow: View {
                 ForEach(tallies) { t in
                     Button { showReactionsPopup = true } label: {
                         HStack(spacing: 3) {
-                            Text(t.emoji).font(.system(size: 13))
+                            ReactionGlyph(reaction: t.emoji, size: 13)
                             Text("\(t.count)")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(t.mine ? .white : .secondary)
@@ -1099,7 +1122,7 @@ struct ReactionsPopupView: View {
                 } else {
                     List(reactors) { r in
                         HStack(spacing: 10) {
-                            Text(r.emoji).font(.title3)
+                            ReactionGlyph(reaction: r.emoji, size: 20)
                             Text(r.displayName)
                             Spacer()
                         }
