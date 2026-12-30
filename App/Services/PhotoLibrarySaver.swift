@@ -54,7 +54,8 @@ enum PhotoLibrarySaver {
 enum MediaDownloader {
     static func localFile(for url: URL, defaultExtension: String) async throws -> URL {
         if url.isFileURL { return url }
-        guard let (tmp, response) = try? await URLSession.shared.download(from: url),
+        let link = await MediaLinks.shared.usable(url)
+        guard let (tmp, response) = try? await URLSession.shared.download(from: link),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw PhotoLibrarySaver.SaveError.downloadFailed
         }

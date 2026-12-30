@@ -69,6 +69,9 @@ def _fresh_state():
             # #275 — the reader's read state, as the server keeps it: the read marker per book (the
             # message last seen; it only moves to a later arrival) and the voice messages heard.
             "read_marker": {}, "heard": set(),
+            # #300 — how long media links last, in seconds: None = no expiry in them (most tests);
+            # 0 = already expired when handed out. `media` logs each media request and its answer.
+            "link_lifetime": None, "media": [],
             # #204 — bumped by every reset (each test's setUp). Tokens carry it; see _stale().
             "epoch": 0}
 
@@ -180,6 +183,16 @@ _MEDIA = {"photo.png": ("image/png", _test_png()),
           "voice.m4a": ("audio/mp4", _fixture("voice-30s-silent.m4a"))}
 
 
+def _signed(url):
+    """#300 — a media link with an expiry in it (`se`), like the server's Azure links."""
+    lifetime = _state["link_lifetime"]
+    if lifetime is None:
+        return url
+    se = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + lifetime))
+    # `sig` differs per link, as a real signature would.
+    return f"{url}{'&' if '?' in url else '?'}se={urllib.parse.quote(se, safe='')}&sig={uuid.uuid4().hex}"
+
+
 def _message(item, index):
     # A plain string is a text message; {"type": "Photo"} is a photo served by this stub.
     body, kind, media_url = item, "Text", None
@@ -188,9 +201,9 @@ def _message(item, index):
         body = item.get("body")
         if kind == "Photo":
             # Distinct URL per message (same bytes) so the viewer pages through separate photos.
-            media_url = f"http://127.0.0.1:{PORT}/_stub/media/photo.png?m={index}"
+            media_url = _signed(f"http://127.0.0.1:{PORT}/_stub/media/m{index}/photo.png?m={index}")
         elif kind == "Voice":
-            media_url = f"http://127.0.0.1:{PORT}/_stub/media/voice.m4a"
+            media_url = _signed(f"http://127.0.0.1:{PORT}/_stub/media/m{index}/voice.m4a")
     sent_at = f"2026-09-01T12:00:0{index % 10}.000Z"
     received_at = sent_at
     if isinstance(item, dict):
@@ -399,6 +412,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             media = _MEDIA.get(route.rsplit("/", 1)[-1])
             if media is None:
                 return self._send_not_found()
+            # #300 — an expired link is refused, as Azure does.
+            se = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("se", [None])[0]
+            refused = se is not None and se <= time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            with _lock:
+                _state["media"].append({"file": route[len("/_stub/media/"):], "status": 403 if refused else 200})
+            if refused:
+                return self._send_json({"error": "AuthenticationFailed"}, 403)
             content_type, data = media
             # AVPlayer streams over HTTP with byte-range requests (Azure Blob honours them) and
             # won't play from a server that ignores Range, so answer "bytes=a-b" with a 206.
@@ -419,6 +439,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+
+        if route == "/_stub/media-requests":
+            with _lock:
+                return self._send_json(_state["media"])
 
         if route == "/_stub/upload-url-times":
             with _lock:
@@ -469,7 +493,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 book = match.group(1).lower()
                 messages = list(_state["messages"] if book == CURRENT_BOOK_ID
                                 else _state["other_messages"].get(book, []))
-            return self._send_json([_message(b, i) for i, b in enumerate(messages)])
+            # Pages like the server's: newest first by tap time, `limit` at a time, before `before`.
+            # A late arrival below the newest page isn't added (include_late); no test needs it.
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            page = sorted((_message(b, i) for i, b in enumerate(messages)),
+                          key=lambda m: (m["sent_at"], m["id"]), reverse=True)
+            before = query.get("before", [None])[0]
+            if before:
+                page = [m for m in page if m["sent_at"] < before]
+            return self._send_json(page[:int(query.get("limit", ["50"])[0])])
 
         # SignalR is deliberately unsupported: /hubs/chat/negotiate must fail with a real HTTP
         # error, not a generic 200 {}. A malformed-but-200 negotiate response gets far enough into
@@ -524,6 +556,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             payload = json.loads(body) if body else {}
             with _lock:
                 _state["down"] = bool(payload.get("down", True))
+            return self._send_json({"status": "ok"})
+
+        if route == "/_stub/link-lifetime":
+            payload = json.loads(body) if body else {}
+            with _lock:
+                _state["link_lifetime"] = payload.get("seconds")
             return self._send_json({"status": "ok"})
 
         if route == "/_stub/saved":

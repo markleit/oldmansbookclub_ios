@@ -666,6 +666,79 @@ final class HermeticChatUITests: HermeticTestCase {
 
 /// CI shard 2 (#204 C1): the photo viewer, Save to Photos, sharing, swiping, multi-photo sends.
 final class HermeticMediaUITests: HermeticTestCase {
+    // MARK: - #300: media links that expired in the saved chat
+
+    /// A long chat with a photo and an unheard voice message at the very top, below the newest page.
+    /// Opened once while links are handed out already expired, so the phone's saved chat holds dead
+    /// links for both — and no saved copy of either file. Then relaunched with links working again.
+    private func reopenAChatWhoseOldLinksExpired(linksWorkAgain: Bool) throws {
+        func seconds(_ s: Int) -> String { String(format: "2026-09-01T12:%02d:%02d.000Z", s / 60, s % 60) }
+        let old: [[String: Any]] = [["type": "Voice", "sent_at": seconds(0)], ["type": "Photo", "sent_at": seconds(1)]]
+        try setMessages(old + (2..<70).map { ["body": "message \($0)", "sent_at": seconds($0 * 10)] })
+        try setLinkLifetime(0)
+        launch()
+        openCurrentBook()
+        goToTheOldVoiceMessage()   // pages it in, so it's saved
+        app.terminate()
+
+        if linksWorkAgain { try setLinkLifetime(3600) }
+        launch(freshState: false)
+        openCurrentBook()
+        goToTheOldVoiceMessage()
+    }
+
+    private func goToTheOldVoiceMessage() {
+        XCTAssertTrue(app.staticTexts["message 69"].waitForExistence(timeout: 10))
+        let pill = app.buttons["newMessageAboveChip"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "no pill for the unheard voice message")
+        pill.tap()
+        let play = app.buttons.matching(identifier: "voicePlayButton").firstMatch
+        // It exists as soon as its page loads, while the chat is still scrolling to it.
+        let onScreen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: play)
+        XCTAssertEqual(XCTWaiter().wait(for: [onScreen], timeout: 15), .completed, "the old voice message isn't on screen")
+    }
+
+    private func setLinkLifetime(_ seconds: Int) throws {
+        try controlRequest(path: "/_stub/link-lifetime", method: "POST", jsonBody: ["seconds": seconds])
+    }
+
+    private func mediaStatuses(_ file: String) throws -> [Int] {
+        let data = try controlRequest(path: "/_stub/media-requests", method: "GET")
+        let all = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+        return all.filter { $0["file"] as? String == file }.compactMap { $0["status"] as? Int }
+    }
+
+    private func waitForMedia(_ file: String, timeout: TimeInterval = 15) throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if try mediaStatuses(file).contains(200) { return true }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
+    }
+
+    func test300AnOldVoiceMessageAndPhotoStillLoadAfterTheirSavedLinksExpired() throws {
+        try reopenAChatWhoseOldLinksExpired(linksWorkAgain: true)
+
+        XCTAssertTrue(try waitForMedia("m1/photo.png"), "the old photo never loaded")
+        app.buttons.matching(identifier: "voicePlayButton").firstMatch.tap()
+        XCTAssertTrue(try waitForMedia("m0/voice.m4a"), "the old voice message never loaded")
+        XCTAssertFalse(app.staticTexts[Self.playbackFailure].exists)
+    }
+
+    private static let playbackFailure = "Couldn't play this voice message. Check your connection and try again."
+
+    func test300AVoiceMessageThatCannotBePlayedSaysSo() throws {
+        try reopenAChatWhoseOldLinksExpired(linksWorkAgain: false)
+
+        app.buttons.matching(identifier: "voicePlayButton").firstMatch.tap()
+        XCTAssertTrue(app.staticTexts[Self.playbackFailure].waitForExistence(timeout: 15), "it failed in silence")
+        XCTAssertFalse(try mediaStatuses("m0/voice.m4a").contains(200))
+        // Links that stay dead must not be asked for over and over.
+        let asked = try requestedPaths().filter { $0.contains("/messages?") }.count
+        XCTAssertLessThan(asked, 20, "it kept asking for fresh links")
+    }
+
     /// The bug (#191): once zoomed, the photo couldn't be dragged, so its sides were unreachable.
     /// The viewer reports the visible horizontal slice of the photo ("visible=0.00-1.00" is the
     /// whole width), so this proves a zoomed photo pans all the way to each edge.
