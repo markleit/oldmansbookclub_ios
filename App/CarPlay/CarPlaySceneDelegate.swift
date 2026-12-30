@@ -101,7 +101,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         playbackObserver = AudioPlayerService.shared.$playingMessageId
             .receive(on: DispatchQueue.main)
             .sink { [weak self] id in self?.syncNowPlayingState(playingId: id) }
-        progressObserver = AudioPlayerService.shared.$currentSeconds
+        progressObserver = AudioPlayerService.shared.clock.$currentSeconds
             .receive(on: DispatchQueue.main)
             .sink { [weak self] secs in
                 guard let self, !self.isSpeakingTTS,
