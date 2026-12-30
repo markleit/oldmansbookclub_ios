@@ -237,6 +237,28 @@ class HermeticTestCase: XCTestCase {
 
 /// CI shard 1 (#204 C1): library, chat rendering, a text send, emoji, Saved Messages, speed, Edit Book.
 final class HermeticChatUITests: HermeticTestCase {
+    // #299 — the app freezes and is killed; the next launch reports where it froze.
+    func test299AFreezeThatKillsTheAppIsReportedOnTheNextLaunch() throws {
+        launch(extraArguments: ["-uiTestFreezeOn", "Profile"])
+        XCTAssertTrue(app.tabBars.buttons["Profile"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["Profile"].tap()
+        Thread.sleep(forTimeInterval: 12)   // 4 s until it freezes, 3 s to notice; don't touch it meanwhile
+        app.terminate()
+
+        launch(freshState: false)
+        var reports: [[String: Any]] = []
+        let deadline = Date().addingTimeInterval(15)
+        while reports.isEmpty, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.5)
+            let data = try controlRequest(path: "/_stub/diagnostics", method: "GET")
+            reports = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+        }
+        XCTAssertEqual(reports.count, 1, "the freeze wasn't reported")
+        let summary = reports.first?["summary"] as? String ?? ""
+        XCTAssertTrue(summary.hasPrefix("App froze on Profile for") && summary.hasSuffix("and was closed"), summary)
+        XCTAssertEqual(reports.first?["kind"] as? String, "hang")
+    }
+
     func testTheLibraryRendersBothStatusGroups() throws {
         launch()
 

@@ -66,6 +66,8 @@ def _fresh_state():
             # #204 — scripted responses per "METHOD /path" glob, consumed in order; and a switch
             # that makes the whole server unreachable (every non-control request is dropped).
             "scripts": {}, "down": False,
+            # #299 — crash/freeze reports received (POST /diagnostics).
+            "diagnostics": [],
             # #275 — the reader's read state, as the server keeps it: the read marker per book (the
             # message last seen; it only moves to a later arrival) and the voice messages heard.
             "read_marker": {}, "heard": set(),
@@ -448,6 +450,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with _lock:
                 return self._send_json(_state["upload_url_times"])
 
+        if route == "/_stub/diagnostics":
+            with _lock:
+                return self._send_json(_state["diagnostics"])
+
         if route == "/_stub/book-patches":
             with _lock:
                 return self._send_json(_state["book_patches"])
@@ -583,6 +589,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if route.startswith("/hubs/"):
             return self._send_not_found()
+
+        if route == "/diagnostics":
+            with _lock:
+                _state["diagnostics"].append(json.loads(body))
+            return self._send_json({"deduped": False, "issue": 1, "url": "https://example.invalid/1"})
 
         if route in ("/auth/dev-login", "/auth/refresh"):
             return self._send_json({

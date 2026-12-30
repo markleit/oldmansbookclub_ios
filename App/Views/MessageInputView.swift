@@ -49,6 +49,7 @@ struct MessageInputView: View {
     }
 
     var body: some View {
+        let _ = Redraws.note("MessageInputView")
         VStack(spacing: 0) {
             Divider()
 

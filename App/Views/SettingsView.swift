@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("micChirpEnabled") private var micChirp = true
 
     var body: some View {
+        let _ = Redraws.note("SettingsView")
         Form {
             Section(footer: Text("When off, hold the mic button to record and release to send.")) {
                 Toggle("Tap-to-Talk", isOn: $tapToTalk)

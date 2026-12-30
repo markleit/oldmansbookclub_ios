@@ -109,6 +109,7 @@
 		A07C55B29A073167E0D64D7D /* VideoPreparation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7E123545BF362122B458676 /* VideoPreparation.swift */; };
 		A4DFDAB4010F3A518EBD1A3E /* AudioCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2ABB613BFB149719A00A493 /* AudioCache.swift */; };
 		A613546F49D7E30D4B96BA5E /* user_rest.json in Resources */ = {isa = PBXBuildFile; fileRef = B9C82C378329429BA6EBD9D9 /* user_rest.json */; };
+		A79FA36C0E340A5CEF5A95A5 /* FreezeWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5350D9E578764B9A207BF9 /* FreezeWatch.swift */; };
 		A8771BCA31B54D5373863626 /* ShareAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1844F89694E24ADE859479B3 /* ShareAPI.swift */; };
 		A8A1088928ABDD4A68D7BDCB /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88754FFD53578C83DEC2294D /* LibraryView.swift */; };
 		AF3053B0FB01F777151CED8F /* PhotoUploadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6BFAED2A216C89EC0CFF867 /* PhotoUploadTests.swift */; };
@@ -118,6 +119,7 @@
 		B4DBEC058BA4B4372A96A117 /* NetworkReachabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63CAE78220E4971375AF4624 /* NetworkReachabilityTests.swift */; };
 		B9B2BF7C365B4F62C8A61662 /* UnreadAbove.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94AB6611114AAFC387D2676A /* UnreadAbove.swift */; };
 		BA0691149DC2EA98B382CABF /* SendReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5801F54FFDF4B11508960F5 /* SendReminder.swift */; };
+		BAE93330DF58241D57069745 /* FreezeWatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51984B45B58C58E67D6A309B /* FreezeWatchTests.swift */; };
 		BC028A1177F026A4999F388C /* AdminView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D69018BA34CF925339F43265 /* AdminView.swift */; };
 		BDDCF690D3230C403AF31FFD /* ProfileUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85C5AD33E3A50968543DC051 /* ProfileUITests.swift */; };
 		BE17F4E08A9013771FDE6A47 /* TranscriptStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C05DE224CB1318D203D6469B /* TranscriptStore.swift */; };
@@ -227,6 +229,7 @@
 		49CA6C50ECB39DFD8BFD9D55 /* SharedContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedContainer.swift; sourceTree = "<group>"; };
 		4ACCD7863CB77E5D9326D08C /* MessagePrefetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagePrefetcher.swift; sourceTree = "<group>"; };
 		50F8C14E4A474337FEFEA0E7 /* MacSuspensionGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSuspensionGuard.swift; sourceTree = "<group>"; };
+		51984B45B58C58E67D6A309B /* FreezeWatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreezeWatchTests.swift; sourceTree = "<group>"; };
 		51E8B2EA2E5B379EF99C145D /* SpeedStepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedStepTests.swift; sourceTree = "<group>"; };
 		52DE7679A3B99FB9C646DA4C /* HeardStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeardStore.swift; sourceTree = "<group>"; };
 		554BAC87B2F162421752E949 /* SendItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendItem.swift; sourceTree = "<group>"; };
@@ -240,6 +243,7 @@
 		63CAE78220E4971375AF4624 /* NetworkReachabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkReachabilityTests.swift; sourceTree = "<group>"; };
 		6531FD0CE01104B5FBC19167 /* MessageInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageInputView.swift; sourceTree = "<group>"; };
 		67AB11B433B5E945DE1AAC48 /* VideoSlotsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoSlotsTests.swift; sourceTree = "<group>"; };
+		6B5350D9E578764B9A207BF9 /* FreezeWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreezeWatch.swift; sourceTree = "<group>"; };
 		6CF0045E825B582AC958ED2A /* PlaybackProgressStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackProgressStore.swift; sourceTree = "<group>"; };
 		6DB5467593838CAFB2324BC7 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		6F8565B17BB0071A8D450251 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -386,6 +390,7 @@
 				094FCB6B787340E2971EE1B8 /* ChatOrder.swift */,
 				EF8FBEB2C7086C94FA433207 /* ChatService.swift */,
 				95456BDAC5F9127940A4FDE6 /* DiagnosticsReporter.swift */,
+				6B5350D9E578764B9A207BF9 /* FreezeWatch.swift */,
 				52DE7679A3B99FB9C646DA4C /* HeardStore.swift */,
 				9166A20FFC2B637533597918 /* ImageAspectStore.swift */,
 				50F8C14E4A474337FEFEA0E7 /* MacSuspensionGuard.swift */,
@@ -546,6 +551,7 @@
 				C2CB308339BC0FE60AC349ED /* ContractTests.swift */,
 				0FD3B5790CD36AB0A956D837 /* EmojiSkinToneTests.swift */,
 				0FD1A38295A510B628498DAA /* Fixtures.swift */,
+				51984B45B58C58E67D6A309B /* FreezeWatchTests.swift */,
 				81AE905B2D02E166DF203676 /* HeardStoreTests.swift */,
 				B0A29A2B2E971BC462A15CEB /* MacSuspensionGuardTests.swift */,
 				6329A030C63DA0ED14E8B217 /* MediaLinksTests.swift */,
@@ -827,6 +833,7 @@
 				04E1EC22851F141C270DEC32 /* EmojiKeyboardPicker.swift in Sources */,
 				D90FD186BE73D23DF173C12E /* Extensions.swift in Sources */,
 				42ED3A20DC2D4D6373C895A2 /* FeedbackView.swift in Sources */,
+				A79FA36C0E340A5CEF5A95A5 /* FreezeWatch.swift in Sources */,
 				16A27074D46A1A1F4135B7E1 /* HeardStore.swift in Sources */,
 				98F1C24B88DD320D01538463 /* ImageAspectStore.swift in Sources */,
 				A8A1088928ABDD4A68D7BDCB /* LibraryView.swift in Sources */,
@@ -890,6 +897,7 @@
 				3375FF5B68ACC89158BCEB9C /* ContractTests.swift in Sources */,
 				73F7600E4458D3DB1A60896D /* EmojiSkinToneTests.swift in Sources */,
 				5226C060B27C3D605B12B74A /* Fixtures.swift in Sources */,
+				BAE93330DF58241D57069745 /* FreezeWatchTests.swift in Sources */,
 				094930F4028DC4B717DAAF64 /* HeardStoreTests.swift in Sources */,
 				8F696BF38D63076714DCA869 /* MacSuspensionGuardTests.swift in Sources */,
 				F2103C0C828958C82CD809B3 /* MediaLinksTests.swift in Sources */,

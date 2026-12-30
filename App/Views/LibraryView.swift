@@ -11,6 +11,7 @@ struct LibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        let _ = Redraws.note("LibraryView")
         NavigationStack(path: $navigationPath) {
             VStack(spacing: 0) {
                 if viewModel.isOffline {
@@ -258,6 +259,7 @@ struct CurrentBookCard: View {
     @ObservedObject private var unreadStore = UnreadStore.shared
 
     var body: some View {
+        let _ = Redraws.note("CurrentBookCard")
         HStack(spacing: 16) {
             CachedBookCover(urlString: book.coverBlobUrl, width: 80, height: 120, cornerRadius: 8, refreshToken: refreshToken)
                 .overlay(alignment: .topTrailing) { UnreadBadge(count: unreadStore.counts[book.id] ?? 0) }
@@ -339,6 +341,7 @@ struct PastBookRow: View {
     @ObservedObject private var unreadStore = UnreadStore.shared
 
     var body: some View {
+        let _ = Redraws.note("PastBookRow")
         HStack(spacing: 12) {
             CachedBookCover(urlString: book.coverBlobUrl, width: 36, height: 52, cornerRadius: 4, refreshToken: refreshToken)
                 .overlay(alignment: .topTrailing) { UnreadBadge(count: unreadStore.counts[book.id] ?? 0) }

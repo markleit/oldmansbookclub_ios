@@ -56,6 +56,7 @@ struct BookDetailView: View {
     }
 
     var body: some View {
+        let _ = Redraws.note("BookDetailView")
         VStack(spacing: 0) {
             if viewModel.isOffline {
                 // #286: "server", not "offline" — the phone's network may be fine.
@@ -611,6 +612,7 @@ struct MessageRow: View {
     static let reactionEmojis = ["👍", "❤️", "😂", "😮", "😢", "🎉"]
 
     var body: some View {
+        let _ = Redraws.note("MessageRow")
         HStack(alignment: .bottom, spacing: 8) {
             if isMe {
                 Spacer()
@@ -1238,6 +1240,7 @@ struct VoiceMessageBubble: View {
     }
 
     var body: some View {
+        let _ = Redraws.note("VoiceMessageBubble")
         VStack(alignment: .leading, spacing: 6) {
             controlsRow
             if showTranscription {

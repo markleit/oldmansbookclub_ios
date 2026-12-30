@@ -112,6 +112,40 @@ public class DiagnosticsTests(TestAppFixture fixture) : IntegrationTestBase(fixt
         Assert.DoesNotContain("F44 +44", summary);
     }
 
+    /// #299/#301 — MetricKit indents each nested frame further, so a deep stack is mostly spaces, and
+    /// the reports were cut off before the termination reason and the threads after the first.
+    [Fact]
+    public async Task An_indented_deep_payload_keeps_its_details_and_every_thread()
+    {
+        GitHubWithNoOpenIssues();
+        var club = await CreateClubAsync();
+        var user = await CreateUserAsync("Mark", club.Id);
+        static object Stack(string name, int depth)
+        {
+            object frame = new { binaryName = name, offsetIntoBinaryTextSegment = depth, sampleCount = 1 };
+            for (var i = depth - 1; i >= 0; i--)
+                frame = new { binaryName = name, offsetIntoBinaryTextSegment = i, sampleCount = 1, subFrames = new[] { frame } };
+            return frame;
+        }
+        var payload = JsonSerializer.Serialize(new
+        {
+            callStackTree = new { callStacks = Enumerable.Range(0, 4).Select(t => new
+                { threadAttributed = t == 0, callStackRootFrames = new[] { Stack($"Thread{t}", 85) } }) },
+            diagnosticMetaData = new { terminationReason = "Failed to terminate gracefully after 5.0s" }
+        }, new JsonSerializerOptions { WriteIndented = true, MaxDepth = 1024 });
+        Assert.True(payload.Length > 100_000, $"not the case being tested: {payload.Length}");
+
+        var response = await user.Client.PostAsJsonAsync("/diagnostics", Report(payload, null), Json);
+
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var body = FiledIssueBody();
+        Assert.Contains("Failed to terminate gracefully after 5.0s", body);
+        Assert.Contains("\"binaryName\":\"Thread3\",\"offsetIntoBinaryTextSegment\":85", body);
+        Assert.DoesNotContain("(truncated)", body);
+        Assert.True(body.Length < 65_536, "GitHub refuses a longer issue");
+        Assert.True(body.IndexOf("diagnosticMetaData", StringComparison.Ordinal) < body.IndexOf("callStackTree", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task A_payload_that_does_not_parse_still_files_the_issue()
     {
