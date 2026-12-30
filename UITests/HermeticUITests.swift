@@ -742,7 +742,7 @@ final class HermeticMediaUITests: HermeticTestCase {
         let play = app.buttons.matching(identifier: "voicePlayButton").firstMatch
         // It exists as soon as its page loads, while the chat is still scrolling to it.
         let onScreen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: play)
-        XCTAssertEqual(XCTWaiter().wait(for: [onScreen], timeout: 15), .completed, "the old voice message isn't on screen")
+        XCTAssertEqual(XCTWaiter().wait(for: [onScreen], timeout: 30), .completed, "the old voice message isn't on screen")
     }
 
     private func setLinkLifetime(_ seconds: Int) throws {

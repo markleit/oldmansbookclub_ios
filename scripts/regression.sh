@@ -197,7 +197,7 @@ run_xcodebuild_tests() {  # run_xcodebuild_tests <label> <destination> <retry:0|
 
     local status xcodebuild_log result_bundle
     xcodebuild_log=$(mktemp -t ombc-xcodebuild)
-    result_bundle="$(mktemp -d -t ombc-results)/$(echo "$label" | tr -c 'A-Za-z0-9' '-').xcresult"
+    result_bundle="$(mktemp -d "${OMBC_RESULTS_DIR:-${TMPDIR:-/tmp}}/ombc-results.XXXXXX")/$(echo "$label" | tr -c 'A-Za-z0-9' '-').xcresult"
     set +e
     set -o pipefail
     xcodebuild "${mode[@]}" \

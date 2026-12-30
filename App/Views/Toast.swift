@@ -7,6 +7,10 @@ struct Toast: Equatable {
     let id = UUID()
     let text: String
     let systemImage: String
+
+    /// How long it stays up: long enough to read. "Saved to Photos" gets about 2.5 seconds; a sentence
+    /// saying what went wrong gets about 5.
+    var seconds: Double { 1.5 + 0.35 * Double(text.split(separator: " ").count) }
 }
 
 private struct ToastModifier: ViewModifier {
@@ -29,8 +33,8 @@ private struct ToastModifier: ViewModifier {
             }
             .animation(.spring(duration: 0.3), value: toast)
             .task(id: toast?.id) {
-                guard toast != nil else { return }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let shown = toast else { return }
+                try? await Task.sleep(for: .seconds(shown.seconds))
                 if !Task.isCancelled { toast = nil }
             }
     }
